@@ -19,8 +19,8 @@ match the target collection is refused too, so that vectors are never written in
 :data:`SPOOL_REASONS`: ``"unreadable"`` (missing, truncated or not an archive, or its meta is not
 JSON), ``"format"`` (a ``format`` other than 1), ``"inconsistent"`` (an array missing, of the
 wrong dtype or shape, a meta of the wrong type, a negative id, a non-finite value, a repeated sparse
-index, a payload of another document, or lengths that do not agree), ``"layout"`` (the spool does not fit the target collection)
-and ``"identity"`` (the spool is not the model/chunking/document the caller expects); the last two
+index, a payload of another document, or lengths that do not agree), ``"layout"`` (the spool does not fit the target
+collection) and ``"identity"`` (the spool is not the model/chunking/document the caller expects); the last two
 are raised by :func:`load_spool` only. Errors of the store (``CollectionNotFoundError``,
 ``QdrantAuthError``, ...) propagate unchanged.
 """
