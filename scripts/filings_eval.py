@@ -73,6 +73,7 @@ from typing import Any
 from rag_engine.chunking import Chunk, ChunkingOptions, chunk_markdown, load_tokenizer
 from rag_engine.config import Settings
 from rag_engine.embedding import Embedder, FakeEmbedder, ModelSpec, make_embedder
+from rag_engine.errors import RagEngineError
 from rag_engine.eval import (
     DEFAULT_BOOTSTRAP_RESAMPLES,
     DEFAULT_INTERVAL_MIN_QUESTIONS,
@@ -114,6 +115,13 @@ GATE_FAILED = 4
 QDRANT_MODES = ("hybrid", "dense")
 #: The payload filters derived from a question's expected filings, the gated one (none) first.
 FILTER_KINDS = ("none", "cik", "cik+year")
+#: What the 0.741 was measured on (``eval/filings_README.md``, Results of v2): ``k`` and the first 12
+#: hex digits of the sha256 of ``filings_v2.jsonl``. Another ``k`` or file warns that the like-for-like
+#: threshold no longer compares like with like (``--gate-reference-sha256`` for a new reference).
+GATE_REFERENCE_K = 10
+DEFAULT_GATE_REFERENCE_SHA256 = "ada062c38036"
+#: The exit code of a refused run (bad map, absent filing, missing collection): one line on stderr.
+REFUSED = 2
 #: The doc_id a hit of a production document outside the map is scored under: never an eval id.
 UNMAPPED_PREFIX = "unmapped:"
 
@@ -579,19 +587,31 @@ class FilingFacts:
 
 @dataclass(frozen=True)
 class Gate:
-    """One gate: its threshold on hit@10, the hit@10 measured, and whether it passes."""
+    """One gate: its threshold on hit@10, the hit@10 measured over ``n`` questions at depth ``k``,
+    and whether it passes."""
 
     name: str
     threshold: float
     hit_at_10: float
     passed: bool
+    n: int
+    k: int
 
     def line(self) -> str:
         verdict = "PASS" if self.passed else "FAIL"
-        return f"GATE {self.name}: {verdict} (hit@10 {self.hit_at_10:.3f} >= {self.threshold:.3f})"
+        return (
+            f"GATE {self.name}: {verdict} (hit@10 {self.hit_at_10:.3f} >= {self.threshold:.3f}) "
+            f"n={self.n} k={self.k}"
+        )
 
     def to_dict(self) -> dict[str, Any]:
-        return {"threshold": self.threshold, "hit_at_10": self.hit_at_10, "passed": self.passed}
+        return {
+            "threshold": self.threshold,
+            "hit_at_10": self.hit_at_10,
+            "passed": self.passed,
+            "n": self.n,
+            "k": self.k,
+        }
 
 
 def load_doc_id_map(path: str | Path) -> dict[str, str]:
@@ -599,8 +619,17 @@ def load_doc_id_map(path: str | Path) -> dict[str, str]:
 
     ``ValueError`` when a value is ``null`` (the pilot has not filled it: a run would score
     nothing), when a key or value is not a non-blank string, or when two eval ids share a
-    production id (the hits could not be told apart)."""
-    mapping = json.loads(Path(path).read_text(encoding="utf-8"))
+    production id (the hits could not be told apart), or when a key is written twice (JSON keeps
+    the last silently)."""
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        keys = [key for key, _ in pairs]
+        twice = sorted({key for key in keys if keys.count(key) > 1})
+        if twice:
+            raise ValueError(f"{path}: key {', '.join(twice)} written twice")
+        return dict(pairs)
+
+    mapping = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique)
     if not isinstance(mapping, dict) or not mapping:
         raise ValueError(f"{path}: the doc-id map must be a non-empty JSON object (eval id -> doc_id)")
     nulls = sorted(key for key, value in mapping.items() if value is None)
@@ -626,6 +655,16 @@ def check_doc_id_map(mapping: dict[str, str], questions: Sequence[Question]) -> 
         raise ValueError(f"the doc-id map has no entry for {', '.join(missing)}")
 
 
+def check_present(store: Any, collection: str, mapping: dict[str, str]) -> None:
+    """``ValueError`` naming the eval and production ids of every filing of ``mapping`` that has no
+    point in ``collection`` (an incomplete load, a typo in the map): scored, it would be a miss of
+    the retrieval and pass or fail the gate for the wrong reason."""
+    found = store.existing_doc_ids(collection, sorted(set(mapping.values())))
+    absent = [f"{eval_id} -> {doc_id}" for eval_id, doc_id in sorted(mapping.items()) if doc_id not in found]
+    if absent:
+        raise ValueError(f"{collection}: no point of {len(absent)} mapped filing(s): {', '.join(absent)}")
+
+
 def filing_facts(store: Any, collection: str, mapping: dict[str, str]) -> dict[str, FilingFacts]:
     """The CIK (payload ``entity_value``) and filing year (of payload ``date``, the filing day) of
     every filing of ``mapping``, read from one point of its production ``doc_id`` in
@@ -648,9 +687,17 @@ def filing_facts(store: Any, collection: str, mapping: dict[str, str]) -> dict[s
             raise ValueError(f"{collection}: no point of doc_id {doc_id!r} (eval id {eval_id!r})")
         payload = points[0].payload or {}
         cik, date = payload.get("entity_value"), payload.get("date")
-        if not isinstance(cik, str) or not cik or not isinstance(date, str):
-            raise ValueError(f"{collection}: doc_id {doc_id!r} has no entity_value or date in its payload")
-        facts[eval_id] = FilingFacts(cik=cik, year=datetime.date.fromisoformat(date[:10]).year)
+        if not isinstance(cik, str) or not cik.strip():
+            raise ValueError(
+                f"{collection}: doc_id {doc_id!r}: entity_value {cik!r} is not a non-blank string (a CIK)"
+            )
+        try:
+            year = datetime.date.fromisoformat(date[:10]).year if isinstance(date, str) else None
+        except ValueError:
+            year = None
+        if year is None or not isinstance(date, str) or len(date) < 10:
+            raise ValueError(f"{collection}: doc_id {doc_id!r}: date {date!r} is not a YYYY-MM-DD filing day")
+        facts[eval_id] = FilingFacts(cik=cik, year=year)
     return facts
 
 
@@ -719,15 +766,18 @@ def run_qdrant(
     """Score every mode x filters on ``collection``, which must exist with ``layout`` (default the
     hybrid ``CollectionLayout()``): checked, never created or written. Rows are labelled
     ``chunking`` = the collection, ``retrieval`` = ``<mode>/<filters>``; ``chunks`` is the
-    collection's point count, ``seconds_per_filing`` 0 (nothing is indexed)."""
+    collection's point count, ``seconds_per_filing`` 0 (nothing is indexed).
+
+    The caller has checked ``questions`` (:func:`check_inputs`) and ``mapping``
+    (:func:`check_doc_id_map`), as :func:`main_qdrant` does before any model is loaded. Before any
+    search, every expected filing must have points in the collection (:func:`check_present`)."""
     layout = layout or CollectionLayout()
-    check_inputs(questions, [], k)
-    check_doc_id_map(mapping, questions)
     kept = without_tags(questions, exclude_tags) if exclude_tags else None
     store.check_collection(collection, embedder.dim, layout=layout)
     points = store.count(collection)
     expected = {d for q in questions for d in q.expected_doc_ids or ()}
     needed = {eval_id: mapping[eval_id] for eval_id in sorted(expected)}
+    check_present(store, collection, needed)
     facts = filing_facts(store, collection, needed) if set(filter_kinds) - {"none"} else {}
     reverse = {doc_id: eval_id for eval_id, doc_id in mapping.items()}
     embedder.encode_query("warm-up")
@@ -787,8 +837,23 @@ def gates(
 ) -> dict[str, Gate]:
     """Both gates on the hit@10 of ``report`` (thresholds rounded to 6 places: 0.741 - 0.03 is 0.711)."""
     value = report.value(DECISION_METRIC)
+    n, k = len(report.results), report.k
     thresholds = {"like-for-like": round(min_hit10 - tolerance, 6), "full": round(full_min, 6)}
-    return {name: Gate(name, t, value, value >= t) for name, t in thresholds.items()}
+    return {name: Gate(name, t, value, value >= t, n, k) for name, t in thresholds.items()}
+
+
+def gate_warnings(k: int, questions_sha256: str, reference_sha256: str) -> list[str]:
+    """Why the like-for-like threshold may not compare like with like: another ``k``, or a question
+    file other than the one the reference hit@10 was measured on (``reference_sha256`` is a prefix)."""
+    warnings = []
+    if k != GATE_REFERENCE_K:
+        warnings.append(f"k = {k}: the gate reference was measured at k = {GATE_REFERENCE_K}")
+    if not questions_sha256.startswith(reference_sha256.lower()):
+        warnings.append(
+            f"the questions file sha256 {questions_sha256[:12]} is not the reference {reference_sha256}: "
+            "the like-for-like threshold was measured on another question set"
+        )
+    return warnings
 
 
 def gated_row(rows: Sequence[Row]) -> Row:
@@ -816,7 +881,18 @@ def _choices(value: str, known: Sequence[str]) -> list[str]:
 
 
 def main_qdrant(args: argparse.Namespace, p: argparse.ArgumentParser) -> int:
-    """``--qdrant-collection``: score the collection, print both gates, exit 0 or :data:`GATE_FAILED`."""
+    """``--qdrant-collection``: score the collection, print both gates, exit 0 or :data:`GATE_FAILED`;
+    a refused run (an unusable question file or map, an absent filing or collection, a refused key)
+    prints one line on stderr and exits :data:`REFUSED`."""
+    try:
+        return _main_qdrant(args, p)
+    except (ValueError, RagEngineError) as exc:
+        message = " ".join(str(exc).split())
+        print(f"filings_eval.py: refused: {type(exc).__name__}: {message}", file=sys.stderr)
+        return REFUSED
+
+
+def _main_qdrant(args: argparse.Namespace, p: argparse.ArgumentParser) -> int:
     if args.filings is not None:
         p.error("FILINGS_DIR is not read with --qdrant-collection: give the question file only")
     if args.doc_id_map is None:
@@ -870,7 +946,10 @@ def main_qdrant(args: argparse.Namespace, p: argparse.ArgumentParser) -> int:
         left = len(excluded[0].report.results) if excluded else 0
         print(f"\nwithout the questions tagged {', '.join(exclude_tags)} ({left} answering questions left)\n")
         print(format_qdrant_table(excluded))
+    warnings = gate_warnings(args.k, questions_sha256, args.gate_reference_sha256)
     print()
+    for warning in warnings:
+        print(f"WARNING: {warning}")
     for gate in result.values():
         print(gate.line())
     print(f"gate applied: {args.gate}")
@@ -883,7 +962,8 @@ def main_qdrant(args: argparse.Namespace, p: argparse.ArgumentParser) -> int:
              **({"excluding": {"tags": exclude_tags, "report": r.excluding.to_dict()}}
                 if r.excluding is not None else {}),
              "collection": args.qdrant_collection, "mode": r.params["mode"], "filters": r.params["filters"],
-             "gate": ({"applied": args.gate, **{n: g.to_dict() for n, g in result.items()}}
+             "gate": ({"applied": args.gate, **{n: g.to_dict() for n, g in result.items()},
+                       "warnings": warnings}
                       if r is gated else None)}
             for r in rows
         ]  # fmt: skip
@@ -982,6 +1062,11 @@ def parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_GATE_FULL_MIN,
         help="full gate, inside the big collection (default: 0.65)",
+    )
+    q.add_argument(
+        "--gate-reference-sha256",
+        default=DEFAULT_GATE_REFERENCE_SHA256,
+        help="sha256 (prefix) of the question file the reference was measured on; another warns",
     )
     return p
 

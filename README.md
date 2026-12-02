@@ -637,14 +637,14 @@ python scripts/filings_eval.py eval/filings_v2.jsonl --qdrant-collection company
     --doc-id-map eval/filings_v2_doc_ids.json --mode all --filters all --json out.json
 ```
 
-The store, the dense model and the BM25 encoder come from `Settings.from_env()`. `--doc-id-map` maps each eval document id to its production `doc_id` (a hit counts when its payload `doc_id` is the mapped id of an expected filing); a map with a `null` is refused. `--mode` is `hybrid` (default), `dense` or `all`; `--filters` is `none` (default), `cik` (`SearchFilters.entity_values`, the CIKs of the question's expected filings), `cik+year` (plus their filing years as date bounds) or `all`. Two gates read hybrid hit@10 without filters, and both are printed (`GATE like-for-like: PASS (hit@10 0.753 >= 0.711)`):
+The store, the dense model and the BM25 encoder come from `Settings.from_env()`. `--doc-id-map` maps each eval document id to its production `doc_id` (a hit counts when its payload `doc_id` is the mapped id of an expected filing); a map with a `null`, or a mapped filing with no point in the collection, is refused before any search. `--mode` is `hybrid` (default), `dense` or `all`; `--filters` is `none` (default), `cik` (`SearchFilters.entity_values`, the CIKs of the question's expected filings), `cik+year` (plus their filing years as date bounds) or `all`. Two gates read hybrid hit@10 without filters, and both are printed (`GATE like-for-like: PASS (hit@10 0.753 >= 0.711) n=85 k=10`, with a `WARNING:` line when `k` or the question file is not the one the 0.741 was measured on):
 
 | Gate | Threshold (options, defaults) | Run it applies to |
 |---|---|---|
 | `like-for-like` | `--gate-min-hit10` 0.741 minus `--gate-tolerance` 0.03 = 0.711 | the 20 eval filings alone, primary documents, five-Item cut, title `filing_title`: isolates the Qdrant BM25 backend from SQLite FTS5 |
 | `full` | `--gate-full-min` 0.65 | the production configuration inside the big collection, every other filing a distractor |
 
-`--gate` (default `like-for-like`) chooses the gate that sets the exit code: **0** when it passes, **4** when it fails (2 for bad arguments). The JSON rows keep the shape of the local runs and add `collection`, `mode`, `filters` and `gate` (on the gated row). [eval/filings_README.md](https://github.com/MyOpenFund/rag-engine/blob/main/eval/filings_README.md) has the details.
+`--gate` (default `like-for-like`) chooses the gate that sets the exit code: **0** when it passes, **4** when it fails, **2** when the run is refused, with one line on stderr (bad arguments, an unusable question file or doc-id map, a mapped filing absent from the collection, a missing collection, a refused key). The JSON rows keep the shape of the local runs and add `collection`, `mode`, `filters` and `gate` (on the gated row). [eval/filings_README.md](https://github.com/MyOpenFund/rag-engine/blob/main/eval/filings_README.md) has the details.
 
 ## Supported formats and OCR
 

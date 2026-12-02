@@ -372,7 +372,7 @@ def test_values_are_taken_as_they_are():
     assert SearchFilters(source_codes=[" ecb ", "ECB"]).source_codes == (" ecb ", "ECB")
 
 
-LIST_FIELDS = ["source_codes", "doc_types", "languages", "doc_ids"]
+LIST_FIELDS = ["source_codes", "doc_types", "languages", "doc_ids", "entity_values"]
 
 
 @pytest.mark.parametrize("name", LIST_FIELDS)

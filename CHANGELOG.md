@@ -49,7 +49,9 @@ and `search` without `mode` behave as in 0.2.1.
   `evaluate_passages` and span rules, `--mode {hybrid,dense,all}`, `--filters {none,cik,cik+year,all}`
   (CIK and filing year from the payload), and two gates on hybrid hit@10 without filters:
   `like-for-like` (`--gate-min-hit10` 0.741 minus `--gate-tolerance` 0.03) and `full`
-  (`--gate-full-min` 0.65); `--gate` picks the one that sets the exit code (0 pass, 4 fail).
+  (`--gate-full-min` 0.65); `--gate` picks the one that sets the exit code (0 pass, 4 fail, 2 refused: a `null` in the map, a
+  mapped filing with no point in the collection, ...); the gate lines carry `n` and `k`, and a warning
+  when `k` or the question file is not the reference the 0.741 was measured on.
   `eval/filings_v2_doc_ids.json` holds the 20 eval ids, their production ids left `null` for the pilot.
 - **`SearchFilters.entity_values`**: filters the payload field `entity_value` (a company's CIK), in Qdrant
   and in the local index.

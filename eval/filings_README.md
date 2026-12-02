@@ -552,8 +552,10 @@ python scripts/filings_eval.py eval/filings_v2.jsonl --qdrant-collection company
 **Document ids.** The eval names its filings by eval ids (`msft-10k-fy2024`); production points carry
 their own `doc_id`. `eval/filings_v2_doc_ids.json` maps the 20 eval ids to the production ids. **It is
 committed with `null` values: the pilot (Mac or cloud) fills them** once the 20 filings are in the
-collection, and the script refuses to run against Qdrant while any value is `null`, a production id is
-mapped twice, or an expected filing has no entry. A hit's payload `doc_id` is translated back to its eval
+collection, and the script refuses to run against Qdrant while any value is `null`, a key is written
+twice, a production id is mapped twice, an expected filing has no entry, or **a mapped filing has no point
+in the collection** (an incomplete load, a typo in the map: checked before any search, with every
+filter, since scored it would be a miss of the retrieval). A hit's payload `doc_id` is translated back to its eval
 id before scoring; a document outside the map can never be a hit.
 
 **Filters** (`--filters`): `none` (the gated run), `cik` (`SearchFilters.entity_values` = the payload
@@ -570,8 +572,8 @@ first cause of misses, the filtered rows say how much of the miss rate the paylo
 scored all 85), and both lines are printed:
 
 ```
-GATE like-for-like: PASS (hit@10 0.753 >= 0.711)
-GATE full: PASS (hit@10 0.753 >= 0.650)
+GATE like-for-like: PASS (hit@10 0.753 >= 0.711) n=85 k=10
+GATE full: PASS (hit@10 0.753 >= 0.650) n=85 k=10
 gate applied: like-for-like
 ```
 
@@ -580,10 +582,18 @@ gate applied: like-for-like
 | `like-for-like` | `--gate-min-hit10` (0.741, v2/section hybrid above) minus `--gate-tolerance` (0.03, the Qdrant BM25 tokeniser against SQLite FTS5) = **0.711** | the pilot: the 20 eval filings alone in the collection, primary documents only, the five-Item cut, title exactly `filing_title`. It isolates the BM25 backend and **blocks**: below it the chantier stops for analysis |
 | `full` | `--gate-full-min` **0.65** (the lower bound of the local interval) | the production configuration (exhibits, every Item, headings context, table year rows) inside the big collection, every other filing a distractor. It blocks only below it |
 
-`--gate` names the one that sets the exit code: 0 when it passes, **4** when it fails. A run without the
-hybrid unfiltered row (`--mode dense`, `--filters cik`) is refused (exit 2): it could not be gated. The
+`n` is the number of answering questions scored, `k` the depth. **The like-for-like threshold holds only
+for the reference measurement** (`k = 10`, `filings_v2.jsonl` at sha256 `ada062c38036`): another `k` or
+question file prints a `WARNING:` line above the gates (and in `gate.warnings` of the JSON);
+`--gate-reference-sha256` names a new reference file once one is measured.
+
+Exit codes: **0** the applied gate passes, **4** it fails, **2** the run is refused with one line on
+stderr (bad arguments; an unusable question file or map; an absent filing or collection; a refused key).
+`--gate` names the gate that sets the code. A run without the hybrid unfiltered row (`--mode dense`,
+`--filters cik`) is refused: it could not be gated. The
 script cannot see how the collection was built (which documents, which cut, which title): the operator
 picks the gate that matches the run. The JSON rows keep the shape of the local runs (`chunking` is the
 collection, `retrieval` is `<mode>/<filters>`, `chunks` its point count) and add `collection`, `mode`,
-`filters` and `gate` (`{"applied", "like-for-like": {"threshold", "hit_at_10", "passed"}, "full": ...}`
+`filters` and `gate` (`{"applied", "like-for-like": {"threshold", "hit_at_10", "passed", "n", "k"},
+"full": ..., "warnings"}`
 on the gated row, `null` on the others).

@@ -53,11 +53,16 @@ class FakeClient:
 class FakeStore:
     """Returns the same known points, best first, to every query; records each request."""
 
-    def __init__(self, points, facts=None):
+    def __init__(self, points, facts=None, present=None):
         self.points = points  # (point id, production doc_id, text)
         self.client = FakeClient(facts or {})
         self.queries = []
         self.checked = None
+        # The production documents that have points (default: every one of MAP).
+        self.present = set(MAP.values()) if present is None else set(present)
+
+    def existing_doc_ids(self, collection, doc_ids):
+        return set(doc_ids) & self.present
 
     def check_collection(self, name, dim, *, layout=None):
         self.checked = (name, dim, layout)
@@ -141,7 +146,10 @@ def test_gate_pass_and_fail_exit_codes(monkeypatch, tmp_path, capsys):
     (row,) = rows
     assert row["mode"] == "hybrid" and row["filters"] == "none"
     assert row["gate"]["applied"] == "like-for-like"
-    assert row["gate"]["like-for-like"] == {"threshold": 0.711, "hit_at_10": 1.0, "passed": True}
+    assert row["gate"]["like-for-like"] == {
+        "threshold": 0.711, "hit_at_10": 1.0, "passed": True, "n": 3, "k": 10
+    }  # fmt: skip
+    assert "GATE like-for-like: PASS (hit@10 1.000 >= 0.711) n=3 k=10" in printed
 
     # Only Acme's passage is found: hit@10 = 1/3, below both gates.
     code, rows = _run(monkeypatch, tmp_path, FakeStore(ALL_HIT[:1]))
@@ -185,11 +193,50 @@ def test_doc_id_map_applied(monkeypatch, tmp_path):
     assert report["mrr_10"]["value"] == pytest.approx(1 / 3 / 3)  # Acme's mapped passage, at rank 3
 
 
-def test_doc_id_map_with_a_null_is_refused(monkeypatch, tmp_path):
+def test_doc_id_map_with_a_null_is_refused(monkeypatch, tmp_path, capsys):
     store = FakeStore(ALL_HIT)
-    with pytest.raises(ValueError, match="null.*beta-10k-fy2023"):
-        _run(monkeypatch, tmp_path, store, mapping={**MAP, "beta-10k-fy2023": None})
+    code, _ = _run(monkeypatch, tmp_path, store, mapping={**MAP, "beta-10k-fy2023": None})
+    err = capsys.readouterr().err
+    assert code == 2
+    assert "null production doc_id for beta-10k-fy2023" in err and "Traceback" not in err
+    assert len(err.strip().splitlines()) == 1
     assert store.queries == []  # refused before any search
+
+
+def test_a_mapped_filing_absent_from_the_collection_is_refused(monkeypatch, tmp_path, capsys):
+    # An incomplete load or a typo in the map: scoring it as misses would fail (or pass) the gate wrongly.
+    store = FakeStore(ALL_HIT, present={"prod-acme-24", "prod-gamma-22"})
+    code, rows = _run(monkeypatch, tmp_path, store)  # --filters none, the gated run
+    err = capsys.readouterr().err
+    assert code == 2 and rows is None
+    assert "beta-10k-fy2023" in err and "prod-beta-23" in err
+    assert store.queries == []
+
+
+def test_doc_id_map_refuses_duplicate_keys(tmp_path):
+    module = _script()
+    path = tmp_path / "dup.json"
+    path.write_text('{"acme-10k-fy2024": "a", "acme-10k-fy2024": "b"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="acme-10k-fy2024.*twice"):
+        module.load_doc_id_map(path)
+
+
+def test_gate_warns_when_not_like_for_like(monkeypatch, tmp_path, capsys):
+    store = FakeStore(ALL_HIT)
+    # The synthetic question file is not the one the 0.741 was measured on.
+    code, rows = _run(monkeypatch, tmp_path, store)
+    printed = capsys.readouterr().out
+    assert code == 0
+    assert "WARNING: the questions file sha256" in printed
+    assert any("sha256" in w for w in rows[0]["gate"]["warnings"])
+    qpath, _ = _files(tmp_path)
+    sha = __import__("hashlib").sha256(qpath.read_bytes()).hexdigest()
+    code, rows = _run(monkeypatch, tmp_path, store, "--gate-reference-sha256", sha[:12], "--k", "12")
+    printed = capsys.readouterr().out
+    assert "WARNING: the questions file sha256" not in printed
+    assert "WARNING: k = 12" in printed
+    assert rows[0]["gate"]["warnings"] == [w for w in rows[0]["gate"]["warnings"] if "k = 12" in w]
+    assert rows[0]["gate"]["like-for-like"]["k"] == 12
 
 
 def test_doc_id_map_must_name_every_expected_filing_once(tmp_path):
@@ -255,6 +302,12 @@ def test_filing_facts_read_from_the_collection():
     assert facts["gamma-10k-fy2022"] == module.FilingFacts(cik="0000000003", year=2023)
     with pytest.raises(ValueError, match="prod-missing"):
         module.filing_facts(store, COLLECTION, {"x-10k-fy2020": "prod-missing"})
+    bad = FakeStore(ALL_HIT, {"p-year": {"entity_value": "1", "date": "2024"},
+                              "p-cik": {"entity_value": 789019, "date": "2024-07-30"}})  # fmt: skip
+    with pytest.raises(ValueError, match="p-year.*date '2024'"):
+        module.filing_facts(bad, COLLECTION, {"y": "p-year"})
+    with pytest.raises(ValueError, match="p-cik.*entity_value 789019"):
+        module.filing_facts(bad, COLLECTION, {"c": "p-cik"})
 
 
 def test_entity_values_filter_the_payload_field_entity_value():
