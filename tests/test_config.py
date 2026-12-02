@@ -925,9 +925,7 @@ def test_sparse_parameters_out_of_range_are_refused(name, raw):
         Settings.from_env({name: raw})
 
 
-@pytest.mark.parametrize(
-    "name", ["RAG_ENGINE_SPARSE_K", "RAG_ENGINE_SPARSE_B", "RAG_ENGINE_SPARSE_AVG_LEN"]
-)
+@pytest.mark.parametrize("name", ["RAG_ENGINE_SPARSE_K", "RAG_ENGINE_SPARSE_B", "RAG_ENGINE_SPARSE_AVG_LEN"])
 def test_sparse_numbers_that_are_not_numbers_are_refused(name):
     with pytest.raises(ConfigError, match=f"{name}=.*not a number"):
         Settings.from_env({name: "much"})

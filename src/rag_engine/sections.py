@@ -88,8 +88,9 @@ def _check_tiling(markdown: str, sections: Sequence[Section], doc_id: str) -> li
     :data:`SECTION_KINDS` and together they tile ``markdown`` exactly."""
     for section in sections:
         if not isinstance(section, Section):
-            raise TypeError(f"sections must hold Section objects, got {type(section).__name__} "
-                            f"(document {doc_id!r})")
+            raise TypeError(
+                f"sections must hold Section objects, got {type(section).__name__} (document {doc_id!r})"
+            )
         if any(isinstance(v, bool) or not isinstance(v, int) for v in (section.start, section.end)):
             raise TypeError(f"section {section.name!r} has non-integer offsets (document {doc_id!r})")
         if not isinstance(section.name, str) or not section.name.strip():
@@ -195,7 +196,7 @@ def section_points(
         if skip_section(section):
             skipped.append(section.name)
             continue
-        text = markdown[section.start:section.end]
+        text = markdown[section.start : section.end]
         if not text.strip():
             empty.append(section.name)
             continue
@@ -228,8 +229,14 @@ def section_points(
     for number, (section, chunk) in enumerate(kept):
         ids.append(point_id(doc_id, page_for_id(None), number))
         payload = build_payload(
-            doc_id, metadata, filename=filename, chunk_number=number, ingestion_date=when,
-            text=chunk.text, page=None, context=chunk.context,
+            doc_id,
+            metadata,
+            filename=filename,
+            chunk_number=number,
+            ingestion_date=when,
+            text=chunk.text,
+            page=None,
+            context=chunk.context,
         )
         payload["section"] = section.name
         payload["section_kind"] = section.kind

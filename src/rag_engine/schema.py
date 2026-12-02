@@ -105,8 +105,15 @@ __all__ = [
 PAYLOAD_SCHEMA_VERSION = 2
 
 RESERVED_KEYS: tuple[str, ...] = (
-    "doc_id", "filename", "chunk_number", "ingestion_date", "text", "page", "context",
-    "section", "section_kind",
+    "doc_id",
+    "filename",
+    "chunk_number",
+    "ingestion_date",
+    "text",
+    "page",
+    "context",
+    "section",
+    "section_kind",
 )
 
 #: The keys the engine computes from the metadata (:func:`date_interval`), in payload order.

@@ -93,9 +93,16 @@ def _run(markdown=MARKDOWN, sections=SECTIONS, *, embedder=None, sparse="fake", 
     kwargs.setdefault("ingestion_date", WHEN)
     kwargs.setdefault("options", ChunkingOptions.v2())
     return section_points(
-        markdown, sections, DOC_ID, metadata,
-        title=TITLE, filename="contoso-10k-2025.md", embedder=embedder, sparse=sparse,
-        tokenizer=FakeTokenizer(), **kwargs,
+        markdown,
+        sections,
+        DOC_ID,
+        metadata,
+        title=TITLE,
+        filename="contoso-10k-2025.md",
+        embedder=embedder,
+        sparse=sparse,
+        tokenizer=FakeTokenizer(),
+        **kwargs,
     )
 
 
@@ -152,8 +159,10 @@ def test_max_missing_lines_tolerates_that_many(monkeypatch):
     real = sections_module.chunk_markdown
 
     def lossy(text, **kwargs):
-        return [Chunk(c.text.replace("Operating expenses rose 4 %.", ""), c.page, c.context)
-                for c in real(text, **kwargs)]
+        return [
+            Chunk(c.text.replace("Operating expenses rose 4 %.", ""), c.page, c.context)
+            for c in real(text, **kwargs)
+        ]
 
     monkeypatch.setattr(sections_module, "chunk_markdown", lossy)
     result = _run(max_missing_lines=1)
@@ -188,7 +197,11 @@ def test_dense_only_without_sparse_encoder():
 def test_coverage_report():
     result = _run()
     assert result.coverage == {
-        "lines": 9, "missing": 0, "chunks": 4, "skipped_sections": [], "empty_sections": [],
+        "lines": 9,
+        "missing": 0,
+        "chunks": 4,
+        "skipped_sections": [],
+        "empty_sections": [],
     }
 
 

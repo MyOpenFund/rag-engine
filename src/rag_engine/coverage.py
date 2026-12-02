@@ -39,7 +39,8 @@ class CoverageError(RagEngineError):
         where = " ".join(part for part in (doc_id, f"section {section!r}" if section else None) if part)
         first = self.missing[0][:80] if self.missing else ""
         super().__init__(
-            f"{where + ': ' if where else ''}{len(self.missing)} line(s) held by no chunk, first: {first!r}")
+            f"{where + ': ' if where else ''}{len(self.missing)} line(s) held by no chunk, first: {first!r}"
+        )
 
 
 def _norm(text: str) -> str:
@@ -64,6 +65,7 @@ def missing_lines(text: str, chunks: Sequence[Chunk]) -> list[str]:
     seen = _norm("\n".join([chunk.text for chunk in chunks] + list(contexts)))
     source = _norm(text)
     return [
-        line for line in dict.fromkeys(_lines(text))
+        line
+        for line in dict.fromkeys(_lines(text))
         if _count(_norm(line), seen) < _count(_norm(line), source)
     ]

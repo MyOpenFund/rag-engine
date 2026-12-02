@@ -290,9 +290,7 @@ def read_spool(path: str | os.PathLike[str]) -> tuple[SectionPoints, dict[str, A
             raise bad(f"last sparse offset {offsets[-1]}, {len(indices)} indices, {len(values)} values")
         bounds = offsets.tolist()
         idx, val = indices.tolist(), values.tolist()
-        sparse = [
-            models.SparseVector(indices=idx[a:b], values=val[a:b]) for a, b in pairwise(bounds)
-        ]
+        sparse = [models.SparseVector(indices=idx[a:b], values=val[a:b]) for a, b in pairwise(bounds)]
     points = SectionPoints(ids=ids.tolist(), dense=dense, sparse=sparse, payloads=payloads, coverage=coverage)
     rest = {k: v for k, v in meta.items() if k not in ("payloads", "coverage")}
     return points, rest
