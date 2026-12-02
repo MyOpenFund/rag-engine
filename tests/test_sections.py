@@ -339,3 +339,19 @@ def test_sections_use_the_public_coverage_helpers():
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.ImportFrom) and node.module in ("coverage", "rag_engine.coverage"):
                 assert all(not alias.name.startswith("_") for alias in node.names), path.name
+
+
+def test_a_filing_without_any_chunk_calls_no_encoder_and_has_a_2d_dense():
+    class NoCall(FakeEmbedder):
+        def encode_passage(self, texts):
+            raise AssertionError("encode_passage called for zero chunks")
+
+    class NoSparse(FakeSparse):
+        def encode_passages(self, texts):
+            raise AssertionError("encode_passages called for zero chunks")
+
+    rule = "---\n\n12\n"
+    result = _run(rule, _tile(("Other", "other", rule)), embedder=NoCall(SPEC), sparse=NoSparse())
+    assert result.ids == [] and result.sparse == [] and result.payloads == []
+    assert result.dense.shape == (0, SPEC.dim) and result.dense.dtype == np.float32
+    assert result.coverage["empty_sections"] == ["Other"]

@@ -170,7 +170,8 @@ def section_points(
     - The dense vectors (``embedder.encode_passage``) and the sparse ones
       (``sparse.encode_passages``) are both computed from ``chunk.embedded_text``, the context
       and the text, so a heading is searchable by both. ``sparse=None`` gives an empty
-      ``SectionPoints.sparse`` (dense-only collection).
+      ``SectionPoints.sparse`` (dense-only collection). A filing without any chunk calls neither
+      encoder; its ``dense`` has shape ``(0, embedder.dim)``.
     - ``ingestion_date``: written on every point; ``None`` means now
       (``datetime.datetime.now().isoformat()``, read once per filing).
     """
@@ -213,12 +214,15 @@ def section_points(
         kept.extend((section, chunk) for chunk in chunks)
 
     texts = [chunk.embedded_text for _, chunk in kept]
-    dense = np.asarray(embedder.encode_passage(texts), dtype=np.float32)
+    if not texts:  # no chunk: no encoder call, and a dense array of the documented shape
+        dense = np.zeros((0, embedder.dim), dtype=np.float32)
+    else:
+        dense = np.asarray(embedder.encode_passage(texts), dtype=np.float32)
     if len(dense) != len(texts):
         raise ValueError(
             f"the embedder returned {len(dense)} vectors for {len(texts)} chunks (document {doc_id!r})"
         )
-    sparse_vectors = list(sparse.encode_passages(texts)) if sparse is not None else []
+    sparse_vectors = list(sparse.encode_passages(texts)) if sparse is not None and texts else []
     if sparse is not None and len(sparse_vectors) != len(texts):
         raise ValueError(
             f"the sparse encoder returned {len(sparse_vectors)} vectors for {len(texts)} chunks "
