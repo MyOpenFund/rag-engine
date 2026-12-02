@@ -1,0 +1,395 @@
+"""Split tables keep their year row (v2), and BOM or CRLF YAML headers make no heading (Backlog 8k).
+
+Filings converted to Markdown by MarkItDown have tables whose header row is blank (``| | | |``)
+and whose first data row holds the years (``| | 2025 | 2024 | 2023 |``). Chunking v2 splits a long
+table by tokens and repeats the header row and separator in every piece: without the year row,
+the pieces after the first lose their years (``eval/filings_README.md``, ``chunk-split``).
+``ChunkingOptions.repeat_first_row_when_blank_header`` (on in ``v2()``, off in v1) repeats the
+first non-blank data row after the separator in every piece of such a table.
+"""
+
+import dataclasses
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from rag_engine.chunking import ChunkingOptions, chunk_file, chunk_markdown
+
+pytestmark = pytest.mark.skipif(
+    importlib.util.find_spec("chunknorris") is None, reason="needs the ingest extra"
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURE = ROOT / "tests" / "fixtures" / "filing_section_cuts.md"
+#: The v1 chunks of ``FIXTURE``, captured before the year-row option existed.
+FIXTURE_V1_GOLDEN = ROOT / "tests" / "fixtures" / "filing_section_cuts.v1.json"
+TITLE = "CONTOSO CORP 10-K for the period ended 2025-12-31, filed 2026-02-01"
+CAP = ChunkingOptions.v2().max_chunk_token_count
+
+
+class FakeTokenizer:
+    """One token per whitespace word, plus two special tokens."""
+
+    def encode(self, text: str) -> list[int]:
+        return [0] * (len(text.split()) + 2)
+
+
+class CharTokenizer:
+    """One token per character, plus two special tokens."""
+
+    def encode(self, text: str) -> list[int]:
+        return [0] * (len(text) + 2)
+
+
+BLANK_HEADER = "|  |  |  |  |  |  |  |  |  |  |"
+SEPARATOR = "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+YEAR_ROW = "| Year Ended June 30, |  | 2025 |  |  | 2024 |  |  | 2023 |  |"
+BLANK_ROW = "|  |  |  |  |  |  |  |  |  |  |"
+
+
+def _cash_flow_rows(count: int = 80) -> list[str]:
+    """Rows shaped as MarkItDown writes a cash-flow statement: label, ``$`` cells, split parentheses."""
+    labels = [
+        "Net income",
+        "Depreciation, amortization, and other",
+        "Stock-based compensation expense",
+        "Net recognized losses (gains) on investments and derivatives",
+        "Deferred income taxes",
+        "Accounts receivable",
+        "Inventories",
+        "Other current assets",
+        "Additions to property and equipment",
+        "Acquisition of companies, net of cash acquired",
+    ]
+    rows = []
+    for index in range(count):
+        label = f"{labels[index % len(labels)]} (line {index})"
+        a, b, c = 1000 + 7 * index, 900 + 5 * index, 800 + 3 * index
+        rows.append(f"| {label} | $ | ({a:,} | ) | $ | {b:,} |  | $ | ({c:,} | ) |")
+    return rows
+
+
+ROWS = _cash_flow_rows()
+
+
+def _document(header: str, lead_rows: list[str], rows: list[str] = ROWS) -> str:
+    table = "\n".join([header, SEPARATOR, *lead_rows, *rows])
+    return (
+        "# Item 8. Financial Statements and Supplementary Data\n\n"
+        "## Cash Flows Statements\n\n"
+        "(In millions)\n\n"
+        f"{table}\n\n"
+        "Refer to accompanying notes for the reconciliation of cash and cash equivalents.\n"
+    )
+
+
+def _chunks(text: str, options: ChunkingOptions | None = None, tokenizer=None):
+    return chunk_markdown(
+        text, options=options or ChunkingOptions.v2(), title=TITLE, tokenizer=tokenizer or FakeTokenizer()
+    )
+
+
+def _table_chunks(chunks):
+    return [c for c in chunks if "| --- |" in c.text]
+
+
+def _no_repeat_v2() -> ChunkingOptions:
+    return dataclasses.replace(ChunkingOptions.v2(), repeat_first_row_when_blank_header=False)
+
+
+# --- the option --------------------------------------------------------------------------------
+
+
+def test_the_option_is_on_in_v2_only():
+    assert ChunkingOptions().repeat_first_row_when_blank_header is False
+    assert ChunkingOptions.v2().repeat_first_row_when_blank_header is True
+    assert "repeat_first_row_when_blank_header" in (ChunkingOptions.__doc__ or "")
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"repeat_first_row_when_blank_header": True, "version": "v2"}, "needs max_chunk_token_count"),
+        ({"repeat_first_row_when_blank_header": True, "max_chunk_token_count": 100}, 'version "v1"'),
+        (
+            {"repeat_first_row_when_blank_header": 1, "max_chunk_token_count": 100, "version": "v2"},
+            "must be a bool",
+        ),
+    ],
+    ids=["no-cap", "labelled-v1", "not-a-bool"],
+)
+def test_the_option_is_validated(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        ChunkingOptions(**kwargs)
+
+
+# --- split tables ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("lead_rows", "repeated"),
+    [([YEAR_ROW], YEAR_ROW), ([BLANK_ROW, YEAR_ROW], YEAR_ROW), ([BLANK_ROW, BLANK_ROW, YEAR_ROW], YEAR_ROW)],
+    ids=["years-first", "blank-row-then-years", "two-blank-rows-then-years"],
+)
+def test_split_table_pieces_carry_year_row(lead_rows, repeated):
+    chunks = _chunks(_document(BLANK_HEADER, lead_rows))
+    pieces = _table_chunks(chunks)
+    assert len(pieces) >= 2, "the table must be split for the test to mean anything"
+    tok = FakeTokenizer()
+    for chunk in chunks:
+        assert len(tok.encode(chunk.embedded_text)) <= CAP
+    # The first piece is the table as written; every later one repeats the year row after the separator.
+    assert pieces[0].text.startswith("\n".join([BLANK_HEADER, SEPARATOR, *lead_rows]) + "\n")
+    for piece in pieces[1:]:
+        assert piece.text.startswith(f"{BLANK_HEADER}\n{SEPARATOR}\n{repeated}\n"), piece.text[:300]
+    for piece in pieces:
+        assert repeated in piece.text.splitlines()
+    # Every row of the statement is kept exactly once, in order.
+    body = [
+        line for piece in pieces for line in piece.text.splitlines() if line not in (BLANK_HEADER, SEPARATOR)
+    ]
+    assert [line for line in body if line not in (YEAR_ROW, BLANK_ROW)] == ROWS
+
+
+def test_without_the_option_later_pieces_lose_their_years():
+    # The problem the option fixes, measured on the same table.
+    pieces = _table_chunks(_chunks(_document(BLANK_HEADER, [YEAR_ROW]), _no_repeat_v2()))
+    assert len(pieces) >= 2
+    assert [YEAR_ROW in piece.text for piece in pieces] == [True] + [False] * (len(pieces) - 1)
+
+
+def test_non_blank_header_not_duplicated():
+    header = "| Year Ended June 30, |  | 2025 |  |  | 2024 |  |  | 2023 |  |"
+    text = _document(header, [])
+    with_option, without_option = _chunks(text), _chunks(text, _no_repeat_v2())
+    assert with_option == without_option
+    pieces = _table_chunks(with_option)
+    assert len(pieces) >= 2
+    first_row = ROWS[0]
+    assert sum(piece.text.splitlines().count(first_row) for piece in pieces) == 1
+    for piece in pieces:
+        assert piece.text.startswith(header + "\n" + SEPARATOR + "\n")
+
+
+def test_a_table_whose_rows_are_all_blank_repeats_nothing():
+    text = _document(BLANK_HEADER, [], [BLANK_ROW] * 120)
+    options = dataclasses.replace(ChunkingOptions.v2(), min_chunk_word_count=0)
+    assert _chunks(text, options, CharTokenizer()) == _chunks(
+        text, dataclasses.replace(options, repeat_first_row_when_blank_header=False), CharTokenizer()
+    )
+
+
+def test_a_table_that_fits_is_left_whole():
+    rows = ROWS[:5]
+    text = _document(BLANK_HEADER, [YEAR_ROW], rows)
+    assert _chunks(text) == _chunks(text, _no_repeat_v2())
+    assert len(_table_chunks(_chunks(text))) == 1
+
+
+def test_the_repeated_row_counts_against_the_cap():
+    # One token per character: the pieces are packed to the cap, the year row included.
+    options = dataclasses.replace(ChunkingOptions.v2(), max_chunk_token_count=400, context_max_tokens=60)
+    tok = CharTokenizer()
+    chunks = _chunks(_document(BLANK_HEADER, [YEAR_ROW]), options, tok)
+    pieces = _table_chunks(chunks)
+    assert len(pieces) > 5
+    for chunk in chunks:
+        assert len(tok.encode(chunk.embedded_text)) <= 400
+    for piece in pieces:
+        assert YEAR_ROW in piece.text.splitlines()
+
+
+def test_table_rows_per_chunk_does_not_count_the_repeated_row():
+    options = dataclasses.replace(ChunkingOptions.v2(), table_rows_per_chunk=10)
+    pieces = _table_chunks(_chunks(_document(BLANK_HEADER, [YEAR_ROW]), options))
+    assert len(pieces) == 9  # the year row and 80 rows, ten rows a piece
+    assert pieces[0].text.splitlines()[2:] == [YEAR_ROW, *ROWS[:9]]
+    for index, piece in enumerate(pieces[1:]):
+        assert piece.text.splitlines()[2:] == [YEAR_ROW, *ROWS[9 + 10 * index : 19 + 10 * index]]
+
+
+def test_a_year_row_too_wide_to_repeat_is_written_once_and_nothing_is_lost():
+    # The header fits beside a row, the header and the year row beside nothing: no repetition.
+    wide_years = "| " + " | ".join(f"FY{year}" for year in range(1900, 1990)) + " |"
+    rows = [f"| r{i} | {i} |" for i in range(60)]
+    text = _document("|  |  |", [wide_years], rows)
+    options = ChunkingOptions(
+        max_chunk_token_count=200,
+        context_header=True,
+        min_chunk_word_count=0,
+        version="v2",
+        repeat_first_row_when_blank_header=True,
+    )
+    tok = CharTokenizer()
+    chunks = _chunks(text, options, tok)
+    assert all(len(tok.encode(c.embedded_text)) <= 200 for c in chunks)
+    lines = [line for c in chunks for line in c.text.splitlines()]
+    assert [line for line in lines if line in rows] == rows
+    assert "FY1900" in "".join(lines) and "FY1989" in "".join(lines)
+
+
+# --- v1 ----------------------------------------------------------------------------------------
+
+
+def test_v1_unchanged():
+    golden = json.loads(FIXTURE_V1_GOLDEN.read_text(encoding="utf-8"))
+    chunks = chunk_markdown(FIXTURE.read_text(encoding="utf-8"), options=ChunkingOptions(), title=TITLE)
+    assert [dataclasses.asdict(c) for c in chunks] == golden
+
+
+def test_v1_of_a_blank_header_table_is_chunknorris_output():
+    from chunknorris.chunkers import MarkdownChunker
+    from chunknorris.parsers import MarkdownParser
+
+    text = _document(BLANK_HEADER, [YEAR_ROW])
+    raw = MarkdownChunker().chunk(MarkdownParser().parse_string(text))
+    assert [(c.text, c.page, c.context) for c in chunk_markdown(text)] == [
+        (r.get_text(), r.start_page, None) for r in raw
+    ]
+
+
+# --- the two chunk-split questions of the filings eval ------------------------------------------
+
+
+def _script(name: str):
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclasses look their module up
+    spec.loader.exec_module(module)
+    return module
+
+
+#: The two questions tagged ``chunk-split``, and the filing each is asked of.
+CHUNK_SPLIT = {
+    "msft-fy25-capex-table-fr": "msft-10k-fy2025",
+    "amzn-fy25-leases-not-commenced": "amzn-10k-fy2025",
+}
+
+
+def _filing_with_split_table(year_fragment: str, answer_fragment: str) -> str:
+    """A filing whose long blank-header table holds the span's year row first, its answer row far below.
+
+    The filings themselves are fetched live by ``scripts/filings_eval.py``: the table is rebuilt
+    from the span, as MarkItDown writes such a table (blank header, years in the first data row).
+    """
+    columns = year_fragment.count("|") + 3
+    header = "|" + "  |" * columns
+    separator = "|" + " --- |" * columns
+    years = f"| | | {year_fragment} | |"
+    rows = [f"| Contractual obligation {i} | | | {i},{i:03d} | | | {i + 1},{i:03d} | | |" for i in range(70)]
+    rows.insert(60, f"| {answer_fragment} |")
+    return (
+        "---\n\n# Item 8. Financial Statements and Supplementary Data\n\n"
+        "The following table summarizes the amounts, in millions.\n\n"
+        + "\n".join([header, separator, years, *rows])
+        + "\n\nSee the notes for the terms of these obligations.\n"
+    )
+
+
+@pytest.fixture(scope="module")
+def chunk_split_setup(tmp_path_factory):
+    from rag_engine.eval import SPAN_GAP, load_questions
+
+    questions = [q for q in load_questions(ROOT / "eval" / "filings_v2.jsonl") if q.id in CHUNK_SPLIT]
+    assert sorted(q.id for q in questions) == sorted(CHUNK_SPLIT)
+    directory = tmp_path_factory.mktemp("filings")
+    for question in questions:
+        assert "chunk-split" in question.tags
+        assert list(question.expected_doc_ids) == [CHUNK_SPLIT[question.id]]
+        (span,) = question.expected_spans
+        year_fragment, answer_fragment = (part.strip() for part in span.split(SPAN_GAP))
+        text = _filing_with_split_table(year_fragment, answer_fragment)
+        doc_id = CHUNK_SPLIT[question.id]
+        (directory / f"{doc_id}.md").write_text(text, encoding="utf-8")
+        start = text.index("# Item 8.")
+        sidecar = {
+            "title": doc_id,
+            "form": "10-K",
+            "date": "2026-01-30",
+            "sections": [{"name": "Item 8", "start": start, "end": len(text)}],
+        }
+        (directory / f"{doc_id}.json").write_text(json.dumps(sidecar), encoding="utf-8")
+    return directory, questions
+
+
+@pytest.mark.parametrize("cut", ["document", "section"])
+def test_eval_chunk_split_reachable(chunk_split_setup, cut):
+    directory, questions = chunk_split_setup
+    check = _script("check_filings_eval")
+    runner = _script("filings_eval")
+    tokenizer = runner._WordTokenizer()
+    chunks = check.chunk_texts(directory, "v2", cut, tokenizer, sorted(CHUNK_SPLIT.values()))
+    for question in questions:
+        assert sum("| --- |" in text for text in chunks[CHUNK_SPLIT[question.id]]) >= 2, "table not split"
+    problems, notes = check.check_reachable(questions, chunks, runner.label_of("v2", cut))
+    assert problems == []
+    assert sorted(note.split(":")[0] for note in notes) == sorted(CHUNK_SPLIT)
+    assert all("tagged chunk-split but reachable" in note for note in notes)
+    # Without the option the rebuilt filings reproduce the eval's measure: no v2 chunk holds the span.
+    filings = runner.load_filings(directory)
+    before = {
+        f.doc_id: [
+            c.text for c in runner.filing_chunks(f, options=_no_repeat_v2(), tokenizer=tokenizer, cut=cut)
+        ]
+        for f in filings
+    }
+    assert all(not check.reachable(question, before)[0] for question in questions)
+
+
+# --- Backlog 8k: a BOM or CRLF YAML header makes no heading --------------------------------------
+
+YAML_HEADER = "---\ntitle: Foxtrot Annual Report\ntags: alpha, bravo\n---\nIndia body paragraph here.\n"
+YAML_VARIANTS = {
+    "bom": "﻿" + YAML_HEADER,
+    "crlf": YAML_HEADER.replace("\n", "\r\n"),
+    "bom-crlf": "﻿" + YAML_HEADER.replace("\n", "\r\n"),
+    "bom-blank-line": "﻿\n" + YAML_HEADER,
+}
+
+
+def _parsed(text: str) -> str:
+    from chunknorris.parsers import MarkdownParser
+
+    from rag_engine.chunking import _parse_markdown
+
+    return _parse_markdown(MarkdownParser, text).to_string()
+
+
+@pytest.mark.parametrize("text", YAML_VARIANTS.values(), ids=YAML_VARIANTS.keys())
+def test_bom_and_crlf_do_not_promote_yaml_key(text):
+    parsed = _parsed(text)
+    assert not [line for line in parsed.splitlines() if line.startswith("#")], parsed
+    assert "tags: alpha, bravo" in parsed and "India body paragraph here." in parsed
+    for profile in (ChunkingOptions(), ChunkingOptions.v2()):
+        options = dataclasses.replace(profile, min_chunk_word_count=0)
+        for chunk in chunk_markdown(text, options=options, title="Doc", tokenizer=FakeTokenizer()):
+            assert "tags" not in (chunk.context or ""), chunk.context
+            assert not [line for line in chunk.text.splitlines() if line.startswith("#")], chunk.text
+
+
+@pytest.mark.parametrize("profile", ["v1", "v2"])
+def test_a_bom_prefixed_md_file_does_not_promote_yaml_key(tmp_path, profile):
+    path = tmp_path / "report.md"
+    path.write_text(YAML_HEADER, encoding="utf-8-sig")
+    assert path.read_bytes().startswith(b"\xef\xbb\xbf")
+    options = ChunkingOptions() if profile == "v1" else ChunkingOptions.v2()
+    chunks = chunk_file(
+        path, options=dataclasses.replace(options, min_chunk_word_count=0), tokenizer=FakeTokenizer()
+    )
+    assert chunks
+    for chunk in chunks:
+        assert "tags" not in (chunk.context or "")
+        assert not [line for line in chunk.text.splitlines() if line.startswith("#")], chunk.text
+
+
+def test_a_yaml_header_without_bom_or_crlf_is_parsed_as_before():
+    # The 0.2.1 output, unchanged.
+    assert (
+        _parsed(YAML_HEADER)
+        == "title: Foxtrot Annual Report\ntags: alpha, bravo\n\n---\nIndia body paragraph here."
+    )

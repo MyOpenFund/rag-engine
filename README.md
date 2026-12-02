@@ -683,9 +683,10 @@ Differences from the old engine:
 | `context_header` | `False` | `True` | Each chunk carries `context`, its path of headings, and the heading lines at the top of its text are dropped. |
 | `overlap_tokens` | `0` | `32` | Overlap between the windows of one over-long block (a paragraph, a line, a table row). |
 | `context_max_tokens` | `None` | `120` | Most tokens a context may take; at most half of the cap, only with `context_header`. |
+| `repeat_first_row_when_blank_header` | `False` | `True` | A split table whose header row is blank (every cell empty, as MarkItDown writes a filing's tables, the years in the first data row) repeats its first non-blank data row after the separator in every piece. Counts against the cap. Only with `max_chunk_token_count`. |
 | `version` | `"v1"` | `"v2"` | A label for a collection to record; `"v1"` is refused when any field above is set. |
 
-Over the cap, a table is cut into pieces that each repeat its header row and separator line, other text by paragraphs, a paragraph longer than the cap by windows of words. A chunk has `context` (`"<title> › <h1> › <h2> …"`, `None` without `context_header`) and `embedded_text` (the context, a blank line and the text): embed and count tokens on `embedded_text`.
+Over the cap, a table is cut into pieces that each repeat its header row and separator line (and, in v2, its year row under a blank header), other text by paragraphs, a paragraph longer than the cap by windows of words. A chunk has `context` (`"<title> › <h1> › <h2> …"`, `None` without `context_header`) and `embedded_text` (the context, a blank line and the text): embed and count tokens on `embedded_text`.
 
 ```python
 from rag_engine.chunking import ChunkingOptions, chunk_file, chunk_markdown, load_tokenizer
