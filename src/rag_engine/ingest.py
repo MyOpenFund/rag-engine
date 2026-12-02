@@ -17,11 +17,14 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from qdrant_client import models
 
 from .chunking import ChunkingOptions, check_ocr_languages, chunk_file
+
+if TYPE_CHECKING:
+    from chunknorris.chunkers.markdown_chunker import SupportsEncode
 from .embedding import Embedder
 from .schema import build_payload, page_for_id, point_id
 from .store import QdrantStore
@@ -60,6 +63,7 @@ def ingest_document(
     ocr_languages: str = "eng",
     batch_size: int | None = None,
     chunking_options: ChunkingOptions | None = None,
+    tokenizer: SupportsEncode | None = None,
     ingestion_date: str | None = None,
 ) -> IngestResult:
     """Chunk, embed and write the document at ``path`` into ``collection``.
@@ -104,12 +108,14 @@ def ingest_document(
     - ``collection`` must exist with the dimension of the embedder. **This function does not
       create or check it**: the caller calls ``store.ensure_collection(collection,
       embedder.dim)`` once per run, not once per document.
-    - ``ocr`` and ``ocr_languages`` (PDF only) and ``chunking_options`` are those of
-      :func:`rag_engine.chunking.chunk_file`. ``chunking_options`` must be a v1 profile
-      (``version == "v1"``, the default ``ChunkingOptions()``): a v2 profile is refused with a
-      ``ValueError`` before the file is read, since the chunk's ``context`` (its headings)
-      would not be written. ``ocr_languages`` follows the rule of the
-      settings (language codes joined by ``+``), for every format.
+    - ``ocr`` and ``ocr_languages`` (PDF only), ``chunking_options`` and ``tokenizer`` are those
+      of :func:`rag_engine.chunking.chunk_file`. ``chunking_options`` is a v1 (default) or v2
+      profile; another version label is a ``ValueError``. A profile with a token cap (v2) needs
+      ``tokenizer`` (:func:`rag_engine.chunking.load_tokenizer`), refused before the file is read
+      without it. Under v2 each point also carries ``context`` (the title and headings above the
+      chunk) and the embedded text is ``context`` then the text (``Chunk.embedded_text``); a v1
+      chunk has no context, so v1 points are unchanged. ``ocr_languages`` follows the rule of
+      the settings (language codes joined by ``+``), for every format.
     - ``batch_size`` is the number of points per write; ``None`` leaves the store's own. It
       sizes the writes only, not the embedding.
     - ``ingestion_date`` is the timestamp written on every point of the document. ``None``,
@@ -144,15 +150,18 @@ def ingest_document(
         raise ValueError(
             f"ingestion_date must be a non-blank ISO 8601 string or None, got {ingestion_date!r}"
         )
-    if chunking_options is not None and chunking_options.version != "v1":
-        # A v2 chunk's headings are in chunk.context, not in its text, and the payload of this
-        # function has no place for it: they would be lost. v2 ingestion into a server comes
-        # with the clean re-ingestion of a collection, not with this function.
+    version = chunking_options.version if chunking_options is not None else "v1"
+    if version not in ("v1", "v2"):
         raise ValueError(
-            f'chunking_options.version must be "v1" for ingest_document, got '
-            f"{chunking_options.version!r} (document {doc_id!r}): a v2 chunk would lose its "
-            "headings, which it carries in chunk.context; a collection moves to v2 by a clean "
-            "re-ingestion, not supported by this function yet"
+            f'chunking_options.version must be "v1" or "v2", got {version!r} (document {doc_id!r})'
+        )
+    capped = chunking_options is not None and chunking_options.max_chunk_token_count is not None
+    if capped and tokenizer is None:
+        # A token cap is counted with the model's tokenizer; the function reads no settings, so
+        # the caller loads it (rag_engine.chunking.load_tokenizer) and passes it.
+        raise ValueError(
+            "chunking_options caps chunks in tokens: pass tokenizer= "
+            f"(rag_engine.chunking.load_tokenizer) (document {doc_id!r})"
         )
     check_ocr_languages(ocr_languages)
     filename = Path(path).name
@@ -164,11 +173,13 @@ def ingest_document(
     # it is found here, on a payload that is thrown away, before the file is read.
     build_payload(doc_id, metadata, filename=filename, chunk_number=0, ingestion_date="", text="", page=None)
 
-    chunks = chunk_file(path, ocr=ocr, ocr_languages=ocr_languages, options=chunking_options)
+    chunks = chunk_file(
+        path, ocr=ocr, ocr_languages=ocr_languages, options=chunking_options, tokenizer=tokenizer
+    )
     if not chunks:
         return IngestResult(chunks=0, pages=0, empty=True)
 
-    vectors = embedder.encode_passage([chunk.text for chunk in chunks])
+    vectors = embedder.encode_passage([chunk.embedded_text for chunk in chunks])
     if len(vectors) != len(chunks):
         raise ValueError(
             f"the embedder returned {len(vectors)} vectors for {len(chunks)} chunks "
@@ -189,6 +200,7 @@ def ingest_document(
                 ingestion_date=when,
                 text=chunk.text,
                 page=chunk.page,
+                context=chunk.context,
             ),
         )
         for index, (chunk, vector) in enumerate(zip(chunks, vectors))

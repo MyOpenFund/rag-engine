@@ -1798,7 +1798,7 @@ def test_set_payload_refuses_a_reserved_key(key):
 
 
 def test_set_payload_names_every_reserved_key_and_accepts_the_derived_and_date_keys():
-    assert RESERVED_KEYS == ("doc_id", "filename", "chunk_number", "ingestion_date", "text", "page")
+    assert RESERVED_KEYS == ("doc_id", "filename", "chunk_number", "ingestion_date", "text", "page", "context")
     client = PayloadClient()
     store = QdrantStore(client=client)
     with pytest.raises(ReservedKeyError, match="doc_id, text, page") as raised:
