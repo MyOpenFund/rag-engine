@@ -37,7 +37,7 @@ def test_spool_loads_into_hybrid_collection(tmp_path):
             models.SparseVector(indices=[2], values=[1.0]),
             models.SparseVector(indices=[9], values=[1.0]),
         ],
-        payloads=[{"text": "a"}, {"text": "b"}, {"text": "c"}],
+        payloads=[{"doc_id": "d", "text": "a"}, {"doc_id": "d", "text": "b"}, {"doc_id": "d", "text": "c"}],
         coverage={},
     )
     try:
@@ -47,13 +47,13 @@ def test_spool_loads_into_hybrid_collection(tmp_path):
         dense_hits = store.client.query_points(
             name, query=dense[1].tolist(), using="dense", limit=3, with_payload=True
         ).points
-        assert dense_hits[0].id == 12 and dense_hits[0].payload == {"text": "b"}
+        assert dense_hits[0].id == 12 and dense_hits[0].payload == {"doc_id": "d", "text": "b"}
         sparse_hits = store.client.query_points(
             name, query=models.SparseVector(indices=[9], values=[1.0]), using="bm25", limit=3
         ).points
         assert [p.id for p in sparse_hits] == [13]
-        print("dense top:", [(p.id, round(p.score, 3)) for p in dense_hits])
-        print("sparse top:", [(p.id, round(p.score, 3)) for p in sparse_hits])
+        assert dense_hits[0].score == pytest.approx(1.0, abs=1e-3)
+        assert sparse_hits[0].score > 0
     finally:
         store.client.delete_collection(name)
         store.client.close()

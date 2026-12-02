@@ -30,7 +30,7 @@ def _points(n=3, dim=DIM, sparse=True):
         ids=[100 + i for i in range(n)],
         dense=dense,
         sparse=vectors,
-        payloads=[{"text": f"chunk {i}", "page": 0, "section": "Item 1"} for i in range(n)],
+        payloads=[{"doc_id": "d1", "text": f"chunk {i}", "page": 0, "section": "Item 1"} for i in range(n)],
         coverage={"lines": 9, "missing": 0, "chunks": n, "skipped_sections": [], "empty_sections": []},
     )
 
@@ -78,7 +78,7 @@ def test_compress_option_roundtrips(tmp_path):
 
 def test_dense_only_roundtrip(tmp_path):
     points = _points(sparse=False)
-    _write(tmp_path / "d.npz", points, sparse_parameters=None)
+    _write(tmp_path / "d.npz", points, sparse_parameters=None, layout=CollectionLayout(sparse=None))
     back, meta = read_spool(tmp_path / "d.npz")
     _same(points, back)
     assert back.sparse == []
@@ -95,8 +95,9 @@ def test_truncated_file_refused(tmp_path):
         read_spool(path)
     assert info.value.reason == "unreadable"
     assert info.value.path == path
-    with pytest.raises(SpoolError):
+    with pytest.raises(SpoolError) as info:
         load_spool(path, store=None, collection="c", layout=CollectionLayout())
+    assert info.value.reason == "unreadable"
 
 
 def test_missing_file_and_garbage_refused(tmp_path):
@@ -175,7 +176,7 @@ def test_payload_count_mismatch_refused(tmp_path):
 
 
 def test_reasons_are_a_closed_set():
-    assert SPOOL_REASONS == ("unreadable", "format", "inconsistent", "layout")
+    assert SPOOL_REASONS == ("unreadable", "format", "inconsistent", "layout", "identity")
     with pytest.raises(ValueError):
         SpoolError("x", "because")
     assert sorted(spool_module.__all__) == sorted(
@@ -219,8 +220,8 @@ def test_reload_is_idempotent(tmp_path, store):
 
 def test_dense_only_spool_into_dense_only_layout(tmp_path, store):
     path = tmp_path / "do.npz"
-    _write(path, _points(sparse=False), sparse_parameters=None, layout=CollectionLayout(sparse=None))
     layout = CollectionLayout(sparse=None)
+    _write(path, _points(sparse=False), sparse_parameters=None, layout=layout)
     store.ensure_collection("c", DIM, layout=layout)
     assert load_spool(path, store=store, collection="c", layout=layout) == 3
     got = store.client.retrieve("c", ids=[100], with_vectors=True)[0]
@@ -229,7 +230,7 @@ def test_dense_only_spool_into_dense_only_layout(tmp_path, store):
 
 def test_dense_only_spool_into_hybrid_layout_refused(tmp_path, store):
     path = tmp_path / "do.npz"
-    _write(path, _points(sparse=False), sparse_parameters=None)
+    _write(path, _points(sparse=False), sparse_parameters=None, layout=CollectionLayout(sparse=None))
     layout = CollectionLayout()
     store.ensure_collection("c", DIM, layout=layout)
     with pytest.raises(SpoolError) as info:
@@ -261,3 +262,88 @@ def test_different_dim_refused(tmp_path, store):
     assert info.value.reason == "layout"
     assert "4" in str(info.value) and "8" in str(info.value)
     assert store.client.count("c", exact=True).count == 0
+
+
+def test_zero_chunk_filing_roundtrips_and_loads_zero_points(tmp_path, store):
+    empty = SectionPoints(ids=[], dense=np.zeros((0,), dtype=np.float32), sparse=[], payloads=[], coverage={})
+    path = tmp_path / "z.npz"
+    with pytest.raises(ValueError, match="dim"):
+        write_spool(path, empty, **KW)
+    write_spool(path, empty, **KW, dim=DIM)
+    back, meta = read_spool(path)
+    assert back.ids == [] and back.dense.shape == (0, DIM) and back.sparse == []
+    assert meta["layout"] == {"dense": "dense", "sparse": "bm25", "dim": DIM}
+    layout = CollectionLayout()
+    store.ensure_collection("c", DIM, layout=layout)
+    assert load_spool(path, store=store, collection="c", layout=layout) == 0
+
+
+def test_sparse_name_comes_from_the_layout_not_the_data(tmp_path):
+    # sparse points with a dense-only layout, dense-only points with a hybrid layout: refused at write
+    with pytest.raises(ValueError, match="sparse"):
+        write_spool(tmp_path / "a.npz", _points(), **KW, layout=CollectionLayout(sparse=None))
+    with pytest.raises(ValueError, match="sparse"):
+        write_spool(tmp_path / "b.npz", _points(sparse=False), **KW)
+    assert not list(tmp_path.iterdir())
+
+
+def test_identity_checked_at_load(tmp_path, store):
+    path = tmp_path / "id.npz"
+    _write(path)
+    layout = CollectionLayout()
+    store.ensure_collection("c", DIM, layout=layout)
+    good = {**KW, "sparse_parameters": SPARSE_PARAMETERS}
+    assert load_spool(path, store=store, collection="c", layout=layout, expected=good) == 3
+    wrong = (("model", "other"), ("chunking", "v1"), ("sparse_parameters", {"k": 9}), ("doc_id", "d2"))
+    for key, value in wrong:
+        with pytest.raises(SpoolError) as info:
+            load_spool(path, store=store, collection="c", layout=layout, expected={key: value})
+        assert info.value.reason == "identity" and key in str(info.value)
+    with pytest.raises(ValueError):
+        load_spool(path, store=store, collection="c", layout=layout, expected={"nope": 1})
+
+
+def test_payload_of_another_document_refused(tmp_path):
+    path = tmp_path / "pd.npz"
+    points = _points()
+    points.payloads[1] = {**points.payloads[1], "doc_id": "intruder"}
+    _write(path, points)
+    with pytest.raises(SpoolError) as info:
+        read_spool(path)
+    assert info.value.reason == "inconsistent"
+
+
+def test_wrong_dtype_meta_is_inconsistent(tmp_path):
+    path = tmp_path / "m.npz"
+    _write(path)
+    _rewrite(path, meta=np.zeros(3, dtype=np.float32))
+    with pytest.raises(SpoolError) as info:
+        read_spool(path)
+    assert info.value.reason == "inconsistent"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"ids": np.array([100, -1, 102], dtype=np.int64)},
+        {"dense": np.array([[np.nan] * DIM] * 3, dtype=np.float32)},
+        {"sparse_values": np.array([0.5, np.inf, 0.5, 1.25], dtype=np.float32)},
+        {"sparse_indices": np.array([1, 1, 7, 9], dtype=np.uint32)},  # point 0 repeats index 1
+    ],
+)
+def test_invalid_values_refused(tmp_path, changes):
+    path = tmp_path / "v.npz"
+    _write(path)
+    _rewrite(path, **changes)
+    with pytest.raises(SpoolError) as info:
+        read_spool(path)
+    assert info.value.reason == "inconsistent"
+
+
+def test_sparse_values_are_float32_after_roundtrip(tmp_path):
+    points = _points(n=1)
+    x = 0.1  # not exactly representable in float32
+    points.sparse[0] = models.SparseVector(indices=[3], values=[x])
+    _write(tmp_path / "f.npz", points)
+    back, _ = read_spool(tmp_path / "f.npz")
+    assert back.sparse[0].values == [float(np.float32(x))] != [x]
