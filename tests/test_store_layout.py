@@ -70,9 +70,17 @@ def test_hybrid_layout_sends_quantisation_and_on_disk_payload(store, monkeypatch
     # The local mode keeps neither quantisation nor on_disk_payload, so pin what is sent.
     calls = []
     monkeypatch.setattr(store.client, "create_collection", lambda **kw: calls.append(kw))
-    store._create("hy", DIM, CollectionLayout())
-    store._create("off", DIM, CollectionLayout(payload_on_disk=False, quantization_always_ram=False))
-    store._create("none", DIM, CollectionLayout(quantization=None))
+    monkeypatch.setattr(store, "_read_collection", lambda name: None)
+    store.ensure_collection("hy", DIM, layout=CollectionLayout())
+    store.ensure_collection(
+        "off", DIM, layout=CollectionLayout(payload_on_disk=False, quantization_always_ram=False)
+    )
+    store.ensure_collection("none", DIM, layout=CollectionLayout(quantization=None))
+    assert calls[0]["sparse_vectors_config"] == {
+        "bm25": models.SparseVectorParams(
+            modifier=models.Modifier.IDF, index=models.SparseIndexParams(on_disk=True)
+        )
+    }
     assert calls[0]["on_disk_payload"] is True
     assert calls[0]["quantization_config"] == models.ScalarQuantization(
         scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, always_ram=True)
@@ -156,3 +164,70 @@ def test_company_indexes_usable_with_ensure_payload_indexes(store):
     store.ensure_collection("hy", DIM, layout=CollectionLayout())
     # Local mode keeps no payload indexes, so only the first call is observable.
     assert store.ensure_payload_indexes("hy", COMPANY_INDEXES) == [f for f, _ in COMPANY_INDEXES]
+
+
+def test_check_requires_idf_modifier(store):
+    store.client.create_collection(
+        "noidf",
+        vectors_config={
+            "dense": models.VectorParams(size=DIM, distance=models.Distance.COSINE, on_disk=True)
+        },
+        sparse_vectors_config={"bm25": models.SparseVectorParams()},
+    )
+    with pytest.raises(CollectionMismatchError, match="(?i)no modifier.*idf"):
+        store.check_collection("noidf", DIM, layout=CollectionLayout())
+
+
+def test_check_dense_on_disk_both_directions(store):
+    store.ensure_collection("disk", DIM, layout=CollectionLayout(vectors_on_disk=True))
+    store.ensure_collection("ram", DIM, layout=CollectionLayout(vectors_on_disk=False))
+    with pytest.raises(CollectionMismatchError, match="on_disk=True.*expected on_disk=False"):
+        store.check_collection("disk", DIM, layout=CollectionLayout(vectors_on_disk=False))
+    with pytest.raises(CollectionMismatchError, match="on_disk=False.*expected on_disk=True"):
+        store.check_collection("ram", DIM, layout=CollectionLayout(vectors_on_disk=True))
+
+
+def _reported(store, monkeypatch, name, *, quantization="keep", payload="keep", sparse_on_disk="keep"):
+    """Make the store read ``name`` as a server would report it, with some settings changed."""
+    real = store.client.get_collection(name)
+    if quantization != "keep":
+        real.config.quantization_config = quantization
+    if payload != "keep":
+        real.config.params.on_disk_payload = payload
+    if sparse_on_disk != "keep":
+        real.config.params.sparse_vectors["bm25"].index = models.SparseIndexParams(on_disk=sparse_on_disk)
+    monkeypatch.setattr(store, "_read_collection", lambda n: real)
+
+
+def _int8(always_ram=True):
+    return models.ScalarQuantization(
+        scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, always_ram=always_ram)
+    )
+
+
+def test_check_compares_what_the_server_reports(store, monkeypatch):
+    store.ensure_collection("hy", DIM, layout=CollectionLayout())
+    layout = CollectionLayout()
+    _reported(store, monkeypatch, "hy", quantization=_int8(), payload=True, sparse_on_disk=True)
+    store.check_collection("hy", DIM, layout=layout)  # all reported and equal
+    for kwargs, match in [
+        ({"quantization": models.ScalarQuantization(scalar=models.ScalarQuantizationConfig(
+            type=models.ScalarType.INT8, always_ram=False))}, "always_ram"),
+        ({"quantization": models.BinaryQuantization(binary=models.BinaryQuantizationConfig())},
+         "scalar int8"),
+        ({"payload": False}, "on_disk_payload"),
+        ({"sparse_on_disk": False}, "sparse index"),
+    ]:  # fmt: skip
+        _reported(store, monkeypatch, "hy", **kwargs)
+        with pytest.raises(CollectionMismatchError, match=match):
+            store.check_collection("hy", DIM, layout=layout)
+        with pytest.raises(CollectionMismatchError, match=match):
+            store.ensure_collection("hy", DIM, layout=layout)
+    _reported(store, monkeypatch, "hy", quantization=_int8())
+    with pytest.raises(CollectionMismatchError, match="expected none"):
+        store.check_collection("hy", DIM, layout=CollectionLayout(quantization=None))
+
+
+def test_check_passes_when_the_server_reports_nothing(store):
+    store.ensure_collection("hy", DIM, layout=CollectionLayout())
+    store.check_collection("hy", DIM, layout=CollectionLayout())

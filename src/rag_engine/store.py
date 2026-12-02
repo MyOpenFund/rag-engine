@@ -83,9 +83,9 @@ class CollectionLayout:
     ``dense`` and ``sparse`` are the vector names (``sparse=None``: no sparse vector). The
     sparse vector uses the IDF modifier. ``quantization`` is ``None`` or ``"int8"`` (scalar
     quantisation, kept in RAM when ``quantization_always_ram``); any other value is a
-    ``ValueError``. ``vectors_on_disk`` and ``payload_on_disk`` choose where the dense
-    vectors and the payload are stored. Without a layout (:data:`SINGLE`) a collection has one
-    unnamed vector.
+    ``ValueError``. ``vectors_on_disk``, ``payload_on_disk`` and ``sparse_index_on_disk`` choose where the
+    dense vectors, the payload and the sparse index are stored. Without a layout (:data:`SINGLE`)
+    a collection has one unnamed vector.
     """
 
     dense: str = "dense"
@@ -94,6 +94,7 @@ class CollectionLayout:
     quantization_always_ram: bool = True
     vectors_on_disk: bool = True
     payload_on_disk: bool = True
+    sparse_index_on_disk: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.dense, str) or not self.dense:
@@ -494,7 +495,9 @@ class QdrantStore:
             raise
 
     def check_collection(self, name: str, dim: int, *, layout: CollectionLayout | None = None) -> None:
-        """Check that ``name`` exists with one unnamed cosine vector of size ``dim``. Reads only.
+        """Check that ``name`` exists as one unnamed cosine ``dim``-d vector, or as the hybrid ``layout``.
+
+        Reads only.
 
         The check of a reader: a search service calls it once when it starts, with the
         dimension of its embedder, and then knows that its queries can be answered. It
@@ -512,9 +515,10 @@ class QdrantStore:
           raised it. No failure is ever read as "the collection is absent".
 
         With a ``layout`` (:class:`CollectionLayout`) the collection must instead have the named
-        dense vector (size ``dim``, cosine) and, when the layout has one, the named sparse
-        vector; a single-vector collection is then a mismatch, as is a hybrid one checked
-        without a layout.
+        dense vector (size ``dim``, cosine, placed as the layout says) and, when the layout has
+        one, the named sparse vector (IDF modifier); the quantisation and ``on_disk_payload`` are
+        compared when the server reports them (qdrant-client's local mode keeps neither). A single-vector
+        collection is then a mismatch, as is a hybrid one checked without a layout.
 
         ``dim`` must be an integer >= 1, else ``ValueError``, raised before any request.
         """
@@ -525,10 +529,10 @@ class QdrantStore:
                 f"collection {name!r} does not exist on the Qdrant server (a writer creates it with "
                 "ensure_collection; this check never does)"
             )
-        _check_vectors(name, dim, info.config.params.vectors, layout, info.config.params)
+        _check_vectors(name, dim, info.config.params.vectors, layout, info.config)
 
     def ensure_collection(self, name: str, dim: int, *, layout: CollectionLayout | None = None) -> None:
-        """Make sure ``name`` exists with one unnamed cosine vector of size ``dim``.
+        """Make sure ``name`` exists with one unnamed cosine vector of size ``dim``, or the hybrid ``layout``.
 
         The method of a writer: it creates the collection when it is missing, which a
         read-only API key is refused (:class:`QdrantAuthError`). A reader calls
@@ -553,17 +557,18 @@ class QdrantStore:
         With a ``layout`` (:class:`CollectionLayout`) the collection is created with the named
         dense vector, the optional sparse vector, the scalar quantisation and the on-disk
         settings of the layout, and an existing one is checked against it as in
-        :meth:`check_collection`. Only the vector names, size, distance and the presence of
-        the sparse vector are checked, not the quantisation or on-disk settings.
+        :meth:`check_collection`: vector names, size, distance, on-disk placement, sparse vector
+        with the IDF modifier and its index placement, and, when the server reports them,
+        the quantisation and ``on_disk_payload``.
         """
         _positive_int("dim", dim)
         info = self._read_collection(name)
         if info is not None:
-            _check_vectors(name, dim, info.config.params.vectors, layout, info.config.params)
+            _check_vectors(name, dim, info.config.params.vectors, layout, info.config)
             return
         info = self._create(name, dim, layout)
         if info is not None:
-            _check_vectors(name, dim, info.config.params.vectors, layout, info.config.params)
+            _check_vectors(name, dim, info.config.params.vectors, layout, info.config)
             logger.info(
                 "Create of Qdrant collection %r reported an error, but the collection exists and matches",
                 name,
@@ -575,7 +580,13 @@ class QdrantStore:
         Returns ``None``, or the collection found after a failed creation: who created it
         (another process, or our own request despite its error) cannot be told.
         """
-        logger.info("Creating Qdrant collection %r (dim=%d, %s)", name, dim, DISTANCE.value)
+        logger.info(
+            "Creating Qdrant collection %r (dim=%d, %s%s)",
+            name,
+            dim,
+            DISTANCE.value,
+            "" if layout is None else f", {layout}",
+        )
         try:
             if layout is None:
                 self._client.create_collection(
@@ -1088,7 +1099,10 @@ def _layout_arguments(name: str, dim: int, layout: CollectionLayout) -> dict[str
     }
     if layout.sparse is not None:
         arguments["sparse_vectors_config"] = {
-            layout.sparse: models.SparseVectorParams(modifier=models.Modifier.IDF)
+            layout.sparse: models.SparseVectorParams(
+                modifier=models.Modifier.IDF,
+                index=models.SparseIndexParams(on_disk=layout.sparse_index_on_disk),
+            )
         }
     if layout.quantization == "int8":
         arguments["quantization_config"] = models.ScalarQuantization(
@@ -1099,7 +1113,7 @@ def _layout_arguments(name: str, dim: int, layout: CollectionLayout) -> dict[str
     return arguments
 
 
-def _check_hybrid(name: str, dim: int, vectors: Any, layout: CollectionLayout, params: Any) -> None:
+def _check_hybrid(name: str, dim: int, vectors: Any, layout: CollectionLayout, config: Any) -> None:
     """Refuse a collection that is not the hybrid ``layout`` with a dense vector of size ``dim``."""
     expected = f"expected the named dense vector {layout.dense!r} ({dim}-d, {DISTANCE.value} distance)"
     if layout.sparse is not None:
@@ -1123,18 +1137,53 @@ def _check_hybrid(name: str, dim: int, vectors: Any, layout: CollectionLayout, p
         raise CollectionMismatchError(
             f"collection {name!r}: {expected}, found {found} distance in {layout.dense!r}"
         )
+    if bool(getattr(dense, "on_disk", None)) != layout.vectors_on_disk:
+        raise CollectionMismatchError(
+            f"collection {name!r}: {expected}, found on_disk={bool(getattr(dense, 'on_disk', None))} "
+            f"in {layout.dense!r}, expected on_disk={layout.vectors_on_disk}"
+        )
+    params = getattr(config, "params", None)
     if layout.sparse is not None:
         sparse = getattr(params, "sparse_vectors", None) or {}
         if layout.sparse not in sparse:
             raise CollectionMismatchError(
                 f"collection {name!r}: {expected}, the sparse vector {layout.sparse!r} is missing"
             )
-        modifier = getattr(sparse[layout.sparse], "modifier", None)
-        # A local-mode collection may not keep the modifier; a server that does keep it must say IDF.
-        if modifier not in (None, models.Modifier.IDF):
+        sparse_params = sparse[layout.sparse]
+        modifier = getattr(sparse_params, "modifier", None)
+        if modifier != models.Modifier.IDF:
+            found = "no modifier" if modifier is None else f"modifier {getattr(modifier, 'value', modifier)}"
             raise CollectionMismatchError(
-                f"collection {name!r}: {expected}, found modifier {getattr(modifier, 'value', modifier)} "
-                f"on {layout.sparse!r}, expected idf"
+                f"collection {name!r}: {expected}, found {found} on {layout.sparse!r}, expected idf"
+            )
+        index_on_disk = getattr(getattr(sparse_params, "index", None), "on_disk", None)
+        if index_on_disk is not None and bool(index_on_disk) != layout.sparse_index_on_disk:
+            raise CollectionMismatchError(
+                f"collection {name!r}: {expected}, found sparse index on_disk={bool(index_on_disk)} "
+                f"on {layout.sparse!r}, expected on_disk={layout.sparse_index_on_disk}"
+            )
+    # Reported only by a server: qdrant-client's local mode keeps neither of these.
+    payload_on_disk = getattr(params, "on_disk_payload", None)
+    if payload_on_disk is not None and bool(payload_on_disk) != layout.payload_on_disk:
+        raise CollectionMismatchError(
+            f"collection {name!r}: {expected}, found on_disk_payload={bool(payload_on_disk)}, "
+            f"expected {layout.payload_on_disk}"
+        )
+    quantization = getattr(config, "quantization_config", None)
+    if quantization is not None:
+        scalar = getattr(quantization, "scalar", None)
+        if layout.quantization is None:
+            raise CollectionMismatchError(
+                f"collection {name!r}: {expected}, found a quantisation, expected none"
+            )
+        if scalar is None or scalar.type != models.ScalarType.INT8:
+            raise CollectionMismatchError(
+                f"collection {name!r}: {expected}, found a quantisation that is not scalar int8"
+            )
+        if bool(scalar.always_ram) != layout.quantization_always_ram:
+            raise CollectionMismatchError(
+                f"collection {name!r}: {expected}, found quantisation always_ram={bool(scalar.always_ram)}, "
+                f"expected {layout.quantization_always_ram}"
             )
 
 
