@@ -33,6 +33,7 @@ ENGINE_MODULES = [
     "rag_engine.sparse",
     "rag_engine.chunking",
     "rag_engine.ingest",
+    "rag_engine.coverage",
     "rag_engine.sections",
     "rag_engine.spool",
     "rag_engine.search",
@@ -191,7 +192,7 @@ def test_fastembed_loaded_without_being_installed_is_reported():
 PUBLIC_NAMES = {
     "rag_engine": {"__version__"},
     "rag_engine.errors": {"RagEngineError"},
-    "rag_engine.coverage": {"CoverageError", "missing_lines"},
+    "rag_engine.coverage": {"CoverageError", "checked_lines", "missing_lines"},
     "rag_engine.sections": {"SECTION_KINDS", "Section", "SectionPoints", "section_points"},
     "rag_engine.spool": {
         "SPOOL_FORMAT",
@@ -883,3 +884,38 @@ def test_how_to_release_names_the_version_source():
     assert "`__version__` in `src/rag_engine/__init__.py`" in section
     assert "and `version`" not in section
     assert "pip install -e" in section
+
+
+def _readme_table(heading_text: str) -> list[str]:
+    """The rows of the first Markdown table after ``heading_text`` in README.md."""
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    after = text.split(heading_text, 1)[1]
+    rows = []
+    for line in after.split("\n")[1:]:
+        if line.startswith("|"):
+            rows.append(line)
+        elif rows:
+            break
+    return rows[2:]
+
+
+def test_readme_module_table_has_a_row_per_public_module():
+    """The table lists the main names of each module (not all of them); every module has a row."""
+    rows = {row.split("|")[1].strip().strip("`"): row for row in _readme_table("## Public API")}
+    assert set(PUBLIC_NAMES) - {"rag_engine"} <= set(rows)
+    for name in PUBLIC_NAMES["rag_engine.coverage"]:
+        assert f"`{name}`" in rows["rag_engine.coverage"]
+
+
+def test_readme_error_table_lists_every_engine_exception():
+    from rag_engine.errors import RagEngineError
+
+    documented = {row.split("|")[1].split("`")[1] for row in _readme_table("**Errors.**")}
+    defined = set()
+    for module_name in PUBLIC_NAMES:
+        module = importlib.import_module(module_name)
+        for name in module.__all__:
+            value = getattr(module, name)
+            if isinstance(value, type) and issubclass(value, RagEngineError) and value is not RagEngineError:
+                defined.add(name)
+    assert defined - documented == set()

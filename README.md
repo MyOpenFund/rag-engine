@@ -77,6 +77,7 @@ The package root exposes only `__version__`. Everything else is imported from it
 | `rag_engine.sparse` | `SparseEncoder`, `FastembedBm25`, `SparseModel`, `SPARSE_MODELS` |
 | `rag_engine.chunking` | `chunk_file`, `chunk_markdown`, `load_tokenizer`, `Chunk`, `ChunkingOptions`, `UnsupportedFormatError`, `ocr_available`, `check_ocr_languages`, `SUPPORTED_EXTENSIONS`, `OCR_MODES` |
 | `rag_engine.ingest` | `ingest_document`, `IngestResult` |
+| `rag_engine.coverage` | `missing_lines`, `checked_lines`, `CoverageError` |
 | `rag_engine.sections` | `section_points`, `Section`, `SectionPoints`, `SECTION_KINDS` |
 | `rag_engine.spool` | `write_spool`, `read_spool`, `load_spool`, `SpoolError`, `SPOOL_FORMAT`, `SPOOL_REASONS` |
 | `rag_engine.search` | `search`, `SearchFilters`, `Hit`, `SearchError`, `is_searchable`, `QUERY_NORMALIZATION`, `DATE_FILTER_MODES`, `SEARCH_MODES` |
@@ -94,7 +95,7 @@ The package root exposes only `__version__`. Everything else is imported from it
 | `ConfigError` (also a `ValueError`) | `rag_engine.config` | a setting has an invalid value |
 | `StoreError` | `rag_engine.store` | base of the seven below; also raised by `rag_engine.local` for an SQLite failure or a string that cannot be encoded as UTF-8 |
 | `QdrantAuthError` | `rag_engine.store` | Qdrant refuses the API key (HTTP 401 or 403) |
-| `CollectionMismatchError` | `rag_engine.store` | a collection is not one unnamed cosine vector of the expected dimension, or a payload field is indexed with another kind of index |
+| `CollectionMismatchError` | `rag_engine.store` | a collection is not one unnamed cosine vector of the expected dimension (or, checked with a `layout`, not that hybrid layout: named vectors, IDF modifier, placement, quantisation), or a payload field is indexed with another kind of index |
 | `CollectionNotFoundError` | `rag_engine.store` | `check_collection` is asked about a collection that does not exist |
 | `ReservedKeyError` (also a `ValueError`) | `rag_engine.store` | `set_payload` is asked to set a payload key the engine owns (`doc_id`, `filename`, `chunk_number`, `ingestion_date`, `text`, `page`, `context`, `section`, `section_kind`) |
 | `DateFieldsError` (also a `ValueError`) | `rag_engine.store` | `set_payload` is given one of `date`, `date_precision`, `date_start`, `date_end` without the others, or an interval that is not the one of the date: build them with `date_fields` |
@@ -105,6 +106,8 @@ The package root exposes only `__version__`. Everything else is imported from it
 | `EvalError` (also a `ValueError`) | `rag_engine.eval` | a question file, a question or an evaluation parameter is unusable |
 | `ModelIntegrityError` | `rag_engine.embedding` | a pinned model file has another size or SHA-256 than the table |
 | `ModelDownloadError` | `rag_engine.embedding` | the pinned model files are not in the model cache and cannot be downloaded |
+| `CoverageError` | `rag_engine.coverage` | `section_points` finds a section with more lines held by no chunk than `max_missing_lines`: the filing is refused before anything is embedded |
+| `SpoolError` | `rag_engine.spool` | a spool file is damaged, of an unknown format, or does not fit its target collection (`reason` is one of `SPOOL_REASONS`) |
 
 **Errors that are not `RagEngineError`.** `except RagEngineError` does not catch what the engine lets through unchanged. A service built on the engine meets these:
 
@@ -419,7 +422,7 @@ for hit in hits:
 | `check_collection` raises | When |
 |---|---|
 | `CollectionNotFoundError` | the collection does not exist (it is not created) |
-| `CollectionMismatchError` | it is not one unnamed vector of that dimension compared by cosine: another dimension, another distance (Dot, Euclid, Manhattan), named vectors, no dense vector |
+| `CollectionMismatchError` | it is not one unnamed vector of that dimension compared by cosine: another dimension, another distance (Dot, Euclid, Manhattan), named vectors, no dense vector. With `layout=` (a hybrid collection), it is not that layout: the named dense and sparse vectors, the IDF modifier, on-disk placement, quantisation |
 | `QdrantAuthError` | the API key is refused (HTTP 401 or 403) |
 | the error of the Qdrant client | anything else: an unreachable server, a timeout, a server error |
 
@@ -713,8 +716,8 @@ Differences from the old engine:
 | `overlap_tokens` | `0` | `32` | Overlap between the windows of one over-long block (a paragraph, a line, a table row). |
 | `context_max_tokens` | `None` | `120` | Most tokens a context may take; at most half of the cap, only with `context_header`. |
 | `repeat_first_row_when_blank_header` | `False` | `True` | A split table whose header row is blank (every cell empty, as MarkItDown writes a filing's tables) repeats its head rows after the separator in every piece: the leading non-blank rows through the first with a year (`19xx`/`20xx`), else the first non-blank row. Counts against the cap. Only with `max_chunk_token_count`. |
-| `repeat_head_max_rows` | `None` | `3` | Most non-blank rows the repeated head may hold, the years row included; `None`: the first non-blank row alone. |
-| `repeat_head_max_tokens` | `None` | `120` | Most tokens the repeated head may take; a longer head is not repeated (the header alone). |
+| `repeat_head_max_rows` | `None` | `3` | Most non-blank rows the repeated head may hold, the years row included; `None`: the first non-blank row alone. Unused without `repeat_first_row_when_blank_header`. |
+| `repeat_head_max_tokens` | `None` | `120` | Most tokens the repeated head may take; a longer head is not repeated (the header alone). Unused without `repeat_first_row_when_blank_header`. |
 | `version` | `"v1"` | `"v2"` | A label for a collection to record; `"v1"` is refused when any field above is set. |
 
 Over the cap, a table is cut into pieces that each repeat its header row and separator line (and, in v2, its head rows through the years row under a blank header), other text by paragraphs, a paragraph longer than the cap by windows of words. A chunk has `context` (`"<title> › <h1> › <h2> …"`, `None` without `context_header`) and `embedded_text` (the context, a blank line and the text): embed and count tokens on `embedded_text`.

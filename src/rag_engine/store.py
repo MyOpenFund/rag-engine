@@ -335,7 +335,10 @@ class QdrantStore:
     then built, and ``host`` / ``port`` are the ones given explicitly, else ``None``: the store
     cannot know where an injected client points to. With an injected client and no
     ``settings``, the environment is not read at all: there is no connection to configure,
-    and the batch size is the built-in default (``Settings.batch_size``).
+    and the batch size is the built-in default (``Settings.batch_size``). An injected client is
+    treated as a server, even ``QdrantClient(path=...)`` or ``QdrantClient(":memory:")``: a
+    hybrid layout check then expects every setting a server reports (quantisation,
+    ``on_disk_payload``). Build a store on local mode with :meth:`local` for the local tolerance.
 
     An IPv6 address is accepted bare or in square brackets (``::1``, ``[::1]``); ``host``
     shows it bare, and the client receives it in brackets.
@@ -367,8 +370,9 @@ class QdrantStore:
         # One read of a collection's schema at a time: the searches that arrive meanwhile wait
         # for it when nothing is known yet, and use the last answer otherwise.
         self._date_intervals_reading: dict[str, threading.Lock] = {}
-        # True for a store built by ``local()``: qdrant-client's local mode keeps no quantisation,
-        # ``on_disk_payload`` nor sparse index placement, so their absence is not a mismatch there.
+        # True for a store built by ``local()``: qdrant-client's local mode keeps no quantisation
+        # nor ``on_disk_payload`` (it does keep the sparse index placement), so the absence of a
+        # setting is not a mismatch there.
         self._local = False
         if client is not None:
             # Nothing to connect to: the environment is not read, so a variable that has
@@ -527,8 +531,9 @@ class QdrantStore:
         With a ``layout`` (:class:`CollectionLayout`) the collection must instead have the named
         dense vector (size ``dim``, cosine, placed as the layout says) and, when the layout has
         one, the named sparse vector (IDF modifier); the quantisation, ``on_disk_payload`` and sparse
-        index placement are compared too; only a store built by :meth:`local` tolerates their absence
-        (qdrant-client's local mode keeps none of them). A single-vector
+        index placement are compared too; only a store built by :meth:`local` tolerates the absence
+        of one (qdrant-client's local mode keeps no quantisation nor ``on_disk_payload``; the
+        sparse index placement it keeps is compared). A single-vector
         collection is then a mismatch, as is a hybrid one checked without a layout.
 
         ``dim`` must be an integer >= 1, else ``ValueError``, raised before any request.
@@ -1136,7 +1141,8 @@ def _check_hybrid(
 
     A real server reports every setting, so an absent one is the default (off): a collection
     without quantisation is a mismatch when the layout asks for it. With ``local`` (qdrant-client's
-    local mode, which stores none of them) an absent setting is not compared.
+    local mode, which stores no quantisation nor ``on_disk_payload``) an absent setting is not
+    compared; one it reports (the sparse index placement) is.
     """
     expected = f"expected the named dense vector {layout.dense!r} ({dim}-d, {DISTANCE.value} distance)"
     if layout.sparse is not None:
