@@ -157,13 +157,21 @@ def test_upsert_named_vectors_roundtrip(store):
 def test_company_indexes_usable_with_ensure_payload_indexes(store):
     kinds = dict(COMPANY_INDEXES)
     assert {k for k, v in kinds.items() if v == "keyword"} == {
-        "entity_value", "doc_type", "sec_form", "section", "section_kind", "language",
+        "doc_id", "entity_value", "doc_type", "sec_form", "section", "section_kind", "language",
     }  # fmt: skip
-    assert {k for k, v in kinds.items() if v == "datetime"} == {"date_start", "date_end", "accepted_at"}
+    assert {k for k, v in kinds.items() if v == "datetime"} == {"date", "date_start", "date_end", "accepted_at"}
     assert {k for k, v in kinds.items() if v == "integer"} == {"year"}
     store.ensure_collection("hy", DIM, layout=CollectionLayout())
     # Local mode keeps no payload indexes, so only the first call is observable.
     assert store.ensure_payload_indexes("hy", COMPANY_INDEXES) == [f for f, _ in COMPANY_INDEXES]
+
+
+def test_company_indexes_hold_what_the_engine_filters_on():
+    """``doc_id`` (existing_doc_ids, set_payload, the eval gate) and ``date`` (the legacy leg of a
+    date bound) are in the list: passed alone, it replaces ``PAYLOAD_INDEXES``."""
+    kinds = dict(COMPANY_INDEXES)
+    assert kinds["doc_id"] == "keyword" and kinds["date"] == "datetime"
+    assert len(kinds) == len(COMPANY_INDEXES)
 
 
 def test_check_requires_idf_modifier(store):

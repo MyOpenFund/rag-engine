@@ -31,6 +31,7 @@ and `search` without `mode` behave as in 0.2.1.
   a named dense vector and a `bm25` sparse vector with the IDF modifier, int8 scalar quantisation kept
   in RAM, vectors, payload and sparse index on disk. `ensure_collection` and `check_collection` take
   `layout=` and compare every part of it; `QdrantStore.query` takes `using=` and sparse vectors.
+  `COMPANY_INDEXES` is a complete list for `ensure_payload_indexes`: `doc_id` and `date` included.
 - **Hybrid search** (`search(..., mode="hybrid", layout=, sparse=, candidates=50, rrf_k=60)`,
   `SEARCH_MODES`): a dense and a BM25 request with the same filters, fused on the client by Reciprocal
   Rank Fusion, the rule of `rag_engine.local.hybrid_search`. `Hit.score` is then the fused score.

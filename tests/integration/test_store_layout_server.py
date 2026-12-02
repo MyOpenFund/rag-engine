@@ -61,6 +61,10 @@ def test_company_indexes_are_idempotent(store):
     store.ensure_collection(name, DIM, layout=LAYOUT)
     assert store.ensure_payload_indexes(name, COMPANY_INDEXES) == [field for field, _ in COMPANY_INDEXES]
     assert store.ensure_payload_indexes(name, COMPANY_INDEXES) == []
+    schema = store.client.get_collection(name).payload_schema
+    assert {field: schema[field].data_type.value for field in schema} == dict(COMPANY_INDEXES)
+    assert schema["doc_id"].data_type == models.PayloadSchemaType.KEYWORD
+    assert schema["date"].data_type == models.PayloadSchemaType.DATETIME
 
 
 def test_named_vector_upsert(store):

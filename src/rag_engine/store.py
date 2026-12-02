@@ -62,13 +62,18 @@ SINGLE = None
 
 #: Payload indexes of the company-filings collections, in the shape of
 #: :data:`rag_engine.schema.PAYLOAD_INDEXES`; pass them to :meth:`QdrantStore.ensure_payload_indexes`.
+#: The list is complete on its own (it replaces the default list there): it holds ``doc_id``, which
+#: ``existing_doc_ids``, ``set_payload`` and the eval gate filter on, and ``date``, the legacy leg of
+#: a date bound, besides the company fields.
 COMPANY_INDEXES: tuple[tuple[str, str], ...] = (
+    ("doc_id", "keyword"),
     ("entity_value", "keyword"),
     ("doc_type", "keyword"),
     ("sec_form", "keyword"),
     ("section", "keyword"),
     ("section_kind", "keyword"),
     ("language", "keyword"),
+    ("date", "datetime"),
     ("date_start", "datetime"),
     ("date_end", "datetime"),
     ("accepted_at", "datetime"),
