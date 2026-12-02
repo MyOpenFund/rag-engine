@@ -203,17 +203,19 @@ def test_encoding_is_deterministic(pinned):
 
 @needs_fastembed
 def test_model_directory_is_the_one_of_the_pinned_revision(pinned):
-    _, requests = pinned
-    encoder(cache_dir="/some/cache")
-    assert requests == [("Qdrant/bm25", REVISION, "/some/cache")]
+    path, requests = pinned
+    cache = str(path / "some-cache")  # fastembed creates it: a writable place, never the root
+    encoder(cache_dir=cache)
+    assert requests == [("Qdrant/bm25", REVISION, cache)]
 
 
 @needs_fastembed
 def test_the_default_model_directory_is_the_one_of_fastembed(pinned, monkeypatch):
-    _, requests = pinned
-    monkeypatch.setenv("FASTEMBED_CACHE_PATH", "/fastembed")
+    path, requests = pinned
+    cache = str(path / "fastembed-cache")
+    monkeypatch.setenv("FASTEMBED_CACHE_PATH", cache)
     encoder()
-    assert requests[0][2] == "/fastembed"
+    assert requests[0][2] == cache
 
 
 @needs_fastembed
@@ -290,10 +292,11 @@ def test_the_pinned_table_holds_the_default_model_and_the_settings_revision():
 
 @needs_fastembed
 def test_from_settings_reads_model_revision_and_cache(pinned):
-    _, requests = pinned
-    settings = Settings(sparse_model_revision=REVISION, model_cache="/the/cache")
+    path, requests = pinned
+    cache = str(path / "the-cache")
+    settings = Settings(sparse_model_revision=REVISION, model_cache=cache)
     bm25 = FastembedBm25.from_settings(settings, language="french")
-    assert requests == [("Qdrant/bm25", REVISION, "/the/cache")]
+    assert requests == [("Qdrant/bm25", REVISION, cache)]
     assert bm25.language == "french"
     assert bm25.encode_query("capex").indices
 
