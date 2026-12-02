@@ -2,28 +2,46 @@
 
 A chunker may drop text silently (the 0.2.0 front-matter bug lost the first page of 54 section
 pieces of twenty 10-Ks). :func:`missing_lines` is the check that catches it: every line of the
-text that carries a letter (prose, titles, table rows; not rules or page numbers) must occur in
-the chunks at least as many times as in the text. A chunk's ``text`` and its ``context`` are both
-searched: under chunking v2 a heading lives in the context. Each distinct context counts once,
-since v2 repeats it on every chunk under the heading.
+text that carries a letter (prose, titles, table rows; not rules or page numbers), in any script,
+must be held by the chunks at least as many times as the text has it.
+
+How a line is held:
+
+- **Within one line** of a chunk's ``text``, or within one label of a chunk's ``context`` (under
+  chunking v2 a heading lives in the context, ``"<title> › <h1> › <h2>"``). A match never
+  straddles two lines, nor two labels: a heading ``# EX-31.1 — EX-31.1`` over a line ``EX-31.1``
+  is one heading and one line, on both sides. A context counts once per run of consecutive chunks
+  that carry it, since v2 repeats it on every chunk under the heading.
+- **By windows**, for a line the chunker had to cut (a paragraph or a table row longer than the
+  token cap, cut in windows of words with ``overlap_tokens`` of overlap): the line is held when
+  whole lines of successive chunks, one per chunk and in chunk order, run over it from its first
+  word to its last, each starting within or right after the words the previous ones held. A
+  dropped window leaves a gap, and the line is missing.
 
 Counting occurrences, rather than testing containment, keeps a lost line from being masked by the
-same words elsewhere (a table of contents line and the table row that repeats it). Words and
-numbers are compared lower-case, one space apart, so Markdown markup and spacing do not count.
+same words elsewhere (a table of contents line and the table row that repeats it). Both sides are
+compared after the same folding: Unicode NFKD (the chunker stores its text in NFKD), combining
+marks removed, case folded, then words and numbers one space apart, so Markdown markup, spacing
+and accents do not count.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Sequence
 
 from .chunking import Chunk
 from .errors import RagEngineError
 
-__all__ = ["CoverageError", "missing_lines"]
+__all__ = ["CoverageError", "checked_lines", "missing_lines"]
 
-_LETTER = re.compile(r"[A-Za-z]")
-_WORD = re.compile(r"[a-z0-9]+")
+#: A letter, in any script (after folding): the test for a line the check holds to account.
+_LETTER = re.compile(r"[^\W\d_]")
+#: A word or a number, in any script.
+_WORD = re.compile(r"[^\W_]+")
+#: The separator of the labels of a chunk's context (``rag_engine.chunking`` writes it).
+_CONTEXT_SEPARATOR = " › "
 
 
 class CoverageError(RagEngineError):
@@ -43,29 +61,85 @@ class CoverageError(RagEngineError):
         )
 
 
-def _norm(text: str) -> str:
-    """Lower-case words and numbers, one space apart, with a space at both ends (word bounds)."""
-    return " " + " ".join(_WORD.findall(text.lower())) + " "
+def _fold(text: str) -> str:
+    """NFKD, without combining marks, case folded: ``"Renée"`` and ``"RENÉE"`` both give ``"renee"``."""
+    if text.isascii():
+        return text.lower()
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).casefold()
 
 
-def _lines(text: str) -> list[str]:
-    return [line.strip() for line in text.splitlines() if _LETTER.search(line)]
+def _norm(line: str) -> str:
+    """The words and numbers of one line, folded, one space apart, a space at both ends (word bounds)."""
+    return " " + " ".join(_WORD.findall(_fold(line))) + " "
+
+
+def checked_lines(text: str) -> list[str]:
+    """The distinct lines of ``text`` that :func:`missing_lines` checks (stripped, in the order of
+    the text): those with a letter, in any script."""
+    return list(dict.fromkeys(line.strip() for line in text.splitlines() if _LETTER.search(_fold(line))))
 
 
 def _count(needle: str, haystack: str) -> int:
-    """Occurrences of ``needle`` in ``haystack``, overlapping ones included: two adjacent copies of
-    a line share the space between them, which ``str.count`` would see only once."""
+    """Occurrences of ``needle`` in ``haystack``, overlapping ones included: two adjacent copies
+    of a phrase share the space between them, which ``str.count`` would see only once."""
     return len(re.findall("(?=" + re.escape(needle) + ")", haystack))
 
 
+def _seen_lines(chunks: Sequence[Chunk]) -> list[tuple[int, str]]:
+    """``(chunk number, normalised line)`` for every line the chunks hold, in chunk order: the
+    labels of a context where a run of chunks carrying it starts, then the lines of each text."""
+    seen: list[tuple[int, str]] = []
+    previous: str | None = None
+    for number, chunk in enumerate(chunks):
+        if chunk.context and chunk.context != previous:
+            seen.extend((number, _norm(label)) for label in chunk.context.split(_CONTEXT_SEPARATOR))
+        previous = chunk.context
+        seen.extend((number, _norm(line)) for line in chunk.text.splitlines())
+    return seen
+
+
+def _starts(piece: str, line: str) -> list[int]:
+    """The word indexes in ``line`` at which ``piece`` (both normalised) occurs."""
+    starts = []
+    at = line.find(piece)
+    while at >= 0:
+        starts.append(line.count(" ", 0, at))
+        at = line.find(piece, at + 1)
+    return starts
+
+
+def _window_covers(line: str, seen: list[tuple[int, str]]) -> int:
+    """How many times whole lines of successive chunks run over ``line`` (normalised) in order,
+    one line per chunk, each starting within or right after the words already held."""
+    total = len(line.split())
+    pieces = [(number, piece) for number, piece in seen if piece.strip() and piece != line and piece in line]
+    covers = held = 0
+    last = -1
+    for number, piece in pieces:
+        if number <= last:
+            continue
+        length = len(piece.split())
+        ends = [start + length for start in _starts(piece, line) if start <= held < start + length]
+        if not ends:
+            continue
+        held, last = max(ends), number
+        if held == total:
+            covers, held = covers + 1, 0
+    return covers
+
+
 def missing_lines(text: str, chunks: Sequence[Chunk]) -> list[str]:
-    """The distinct lines of ``text`` that occur fewer times in ``chunks`` than in ``text``, in the
-    order of the text. An empty list means every line is held by some chunk."""
-    contexts = dict.fromkeys(chunk.context for chunk in chunks if chunk.context)
-    seen = _norm("\n".join([chunk.text for chunk in chunks] + list(contexts)))
-    source = _norm(text)
-    return [
-        line
-        for line in dict.fromkeys(_lines(text))
-        if _count(_norm(line), seen) < _count(_norm(line), source)
-    ]
+    """The distinct lines of ``text`` (:func:`checked_lines`) that ``chunks`` hold fewer times than
+    ``text`` has them, in the order of the text. An empty list means every line is held."""
+    seen = _seen_lines(chunks)
+    seen_text = "\n".join(line for _, line in seen)
+    source = "\n".join(_norm(line) for line in text.splitlines())
+    missing = []
+    for line in checked_lines(text):
+        needle = _norm(line)
+        wanted = _count(needle, source)
+        held = _count(needle, seen_text)
+        if held < wanted and held + _window_covers(needle, seen) < wanted:
+            missing.append(line)
+    return missing

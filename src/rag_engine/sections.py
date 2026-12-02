@@ -30,7 +30,7 @@ import numpy as np
 from qdrant_client import models
 
 from .chunking import Chunk, ChunkingOptions, chunk_markdown
-from .coverage import CoverageError, _lines, missing_lines
+from .coverage import CoverageError, checked_lines, missing_lines
 from .embedding import Embedder
 from .schema import build_payload, page_for_id, point_id
 from .sparse import SparseEncoder
@@ -151,7 +151,9 @@ def section_points(
     - A section for which ``skip_section`` is true is left out (``coverage["skipped_sections"]``):
       not chunked, not checked, never embedded.
     - A kept section whose text is blank, or which gives no chunk and loses no line (rules, page
-      numbers), is not a coverage failure: it is reported in ``coverage["empty_sections"]``.
+      numbers), is not a coverage failure: it is reported in ``coverage["empty_sections"]``. A
+      section that gives no chunk and loses lines within ``max_missing_lines`` is not empty: its
+      lines are counted in ``coverage["missing"]``.
     - Every other kept section is chunked alone, ``chunk_markdown(text, options=options,
       title=title, tokenizer=tokenizer)``, and checked with ``missing_lines``. More than
       ``max_missing_lines`` lines held by no chunk (default 0: the ``coverage_max_missing_lines``
@@ -204,9 +206,9 @@ def section_points(
         lost = missing_lines(text, chunks)
         if len(lost) > max_missing_lines:
             raise CoverageError(lost, section=section.name, doc_id=doc_id)
-        lines += len(dict.fromkeys(_lines(text)))
+        lines += len(checked_lines(text))
         missing += len(lost)
-        if not chunks:  # nothing a chunk must hold (rules, page numbers): no point, no failure
+        if not chunks and not lost:  # nothing a chunk must hold (rules, page numbers): no point, no failure
             empty.append(section.name)
         kept.extend((section, chunk) for chunk in chunks)
 

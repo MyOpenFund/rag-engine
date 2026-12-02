@@ -1,7 +1,14 @@
 """``missing_lines``: the coverage check of a text by its chunks."""
 
-from rag_engine.chunking import Chunk
-from rag_engine.coverage import CoverageError, missing_lines
+import importlib.util
+import unicodedata
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from rag_engine.chunking import Chunk, ChunkingOptions, chunk_markdown
+from rag_engine.coverage import CoverageError, checked_lines, missing_lines
 
 TEXT = (
     "# Item 7. Management's Discussion\n\nRevenue grew 12 % in 2024.\n\n---\n\n"
@@ -49,3 +56,167 @@ def test_coverage_error_message_names_section_and_count():
     err = CoverageError(["a lost line"], section="Item 7", doc_id="abc")
     assert err.missing == ["a lost line"] and err.section == "Item 7"
     assert "abc" in str(err) and "Item 7" in str(err) and "1 line" in str(err)
+
+
+# --- C1: no false positives on real filings, no loss let through -------------------------------
+#
+# Three classes of line the 0.3.0 check refused on every one of 25 real 10-Ks although no word was
+# lost: a heading followed by a line of the same words, a name with an accent (the chunker stores
+# NFKD), and a paragraph longer than the token cap (the chunker cuts it in overlapping windows).
+
+
+def test_checked_lines_are_the_distinct_lines_with_a_letter():
+    text = "# Title\n\n---\n\n12\n\nRevenue\nRevenue\nΩμέγα\n"
+    assert checked_lines(text) == ["# Title", "Revenue", "Ωμέγα"]
+
+
+def test_composed_and_decomposed_accents_match():
+    text = "| Renée J. James |  | Director |\n"
+    decomposed = unicodedata.normalize("NFKD", text)
+    assert decomposed != text
+    assert missing_lines(text, [_chunk(decomposed)]) == []
+    assert missing_lines(decomposed, [_chunk(text)]) == []
+
+
+def test_compatibility_characters_match():
+    assert missing_lines("ﬁnancial statements\n", [_chunk("financial statements")]) == []
+
+
+def test_line_of_non_ascii_letters_is_checked():
+    text = "Société Générale\n\nΩμέγα Άλφα\n"
+    assert missing_lines(text, [_chunk("Société Générale")]) == ["Ωμέγα Άλφα"]
+
+
+def test_heading_followed_by_a_line_of_the_same_words():
+    """``# EX-31.1 — EX-31.1`` then ``EX-31.1``: the heading counts once, the line once."""
+    text = "# EX-31.1 — EX-31.1\n\nEX-31.1\nI, Jane Doe, certify that I have reviewed this report.\n"
+    chunks = [
+        _chunk("EX-31.1\nI, Jane Doe, certify that I have reviewed this report.", "T › EX-31.1 — EX-31.1"),
+        _chunk("Signature page.", "T › EX-31.1 — EX-31.1"),
+    ]
+    assert missing_lines(text, chunks) == []
+
+
+def test_heading_lost_with_its_chunks_is_reported():
+    text = "# EX-31.1 — EX-31.1\n\nEX-31.1\n"
+    # The line inside the heading is short of its two copies in the lost heading too.
+    assert missing_lines(text, [_chunk("EX-31.1", "T")]) == ["# EX-31.1 — EX-31.1", "EX-31.1"]
+
+
+def test_a_heading_repeated_under_two_contexts_runs_counts_twice():
+    text = "# Overview\n\nFirst part.\n\n# Detail\n\nMiddle.\n\n# Overview\n\nSecond part.\n"
+    chunks = [_chunk("First part.", "T › Overview"), _chunk("Middle.", "T › Detail")]
+    assert missing_lines(text, chunks) == ["# Overview", "Second part."]
+    chunks.append(_chunk("Second part.", "T › Overview"))
+    assert missing_lines(text, chunks) == []
+
+
+def test_a_match_cannot_straddle_two_lines():
+    assert missing_lines("Total revenue\n", [_chunk("Total\nrevenue")]) == ["Total revenue"]
+
+
+def test_a_match_cannot_straddle_two_context_labels():
+    assert missing_lines("Item 7 Revenue\n", [_chunk("x", "T › Item 7 › Revenue")]) == ["Item 7 Revenue"]
+
+
+LONG = " ".join(f"word{n}" for n in range(30))
+
+
+def _windows(*spans):
+    words = LONG.split()
+    return [_chunk(" ".join(words[a:b]), "T › Risk Factors") for a, b in spans]
+
+
+def test_a_long_line_cut_in_overlapping_windows_is_covered():
+    assert missing_lines(LONG + "\n", _windows((0, 12), (9, 21), (19, 30))) == []
+
+
+def test_a_long_line_cut_in_adjacent_windows_is_covered():
+    assert missing_lines(LONG + "\n", _windows((0, 10), (10, 20), (20, 30))) == []
+
+
+def test_a_dropped_window_of_a_long_line_is_reported():
+    assert missing_lines(LONG + "\n", _windows((0, 12), (19, 30))) == [LONG]
+    assert missing_lines(LONG + "\n", _windows((9, 21), (19, 30))) == [LONG]
+    assert missing_lines(LONG + "\n", _windows((0, 12), (9, 21))) == [LONG]
+
+
+def test_windows_out_of_order_do_not_cover():
+    assert missing_lines(LONG + "\n", _windows((19, 30), (9, 21), (0, 12))) == [LONG]
+
+
+def test_a_long_line_twice_needs_its_windows_twice():
+    text = LONG + "\n\n" + LONG + "\n"
+    once = _windows((0, 12), (9, 21), (19, 30))
+    assert missing_lines(text, once) == [LONG]
+    assert missing_lines(text, once + _windows((0, 15), (15, 30))) == []
+
+
+# Real excerpts, cut from the 25 pilot 10-Ks and chunked by the real chunker (fake word tokenizer).
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+needs_chunker = pytest.mark.skipif(
+    importlib.util.find_spec("chunknorris") is None, reason="needs the ingest extra"
+)
+PRODUCTION = replace(ChunkingOptions.v2(), min_chunk_word_count=0)
+REAL_TITLE = "REGISTRANT 10-K for the period ended 2024-06-30, filed 2024-07-30"
+
+
+class WordTokenizer:
+    """One token per whitespace word, plus two special tokens."""
+
+    def encode(self, text):
+        return [0] * (len(text.split()) + 2)
+
+
+def _real(name, options=PRODUCTION):
+    text = (FIXTURES / name).read_text(encoding="utf-8")
+    return text, chunk_markdown(text, options=options, title=REAL_TITLE, tokenizer=WordTokenizer())
+
+
+#: A cap the 464-word Meta paragraph does not fit under, so the chunker windows it.
+SMALL_CAP = replace(PRODUCTION, max_chunk_token_count=200, context_max_tokens=40)
+
+
+@needs_chunker
+def test_real_long_paragraph_windowed_is_covered():
+    text, chunks = _real("coverage_long_paragraph_meta_fy2022.md", SMALL_CAP)
+    long_line = max(text.splitlines(), key=len)
+    held = [c for c in chunks if c.text in long_line]
+    assert len(held) >= 3  # the paragraph was windowed
+    assert missing_lines(text, chunks) == []
+
+
+@needs_chunker
+def test_real_long_paragraph_with_a_dropped_window_is_refused():
+    text, chunks = _real("coverage_long_paragraph_meta_fy2022.md", SMALL_CAP)
+    long_line = max(text.splitlines(), key=len)
+    windows = [n for n, c in enumerate(chunks) if c.text in long_line]
+    for dropped in windows:
+        kept = [c for n, c in enumerate(chunks) if n != dropped]
+        assert missing_lines(text, kept) == [long_line], dropped
+
+
+@needs_chunker
+def test_real_paragraph_dropped_is_refused():
+    text, chunks = _real("coverage_long_paragraph_meta_fy2022.md")
+    assert missing_lines(text, chunks) == []
+    first = text.split("\n\n")[1].strip()  # the paragraph under the table-of-contents link
+    kept = [_chunk(c.text.replace(first, ""), c.context) for c in chunks]
+    assert missing_lines(text, kept) == [first]
+
+
+@needs_chunker
+def test_real_exhibit_heading_is_covered():
+    text, chunks = _real("coverage_exhibit_heading_googl_fy2022.md")
+    assert text.startswith("# EX-4.06 — EX-4.06\n\nEX-4.06\n")
+    assert missing_lines(text, chunks) == []
+
+
+@needs_chunker
+def test_real_accented_name_is_covered_and_its_loss_refused():
+    text, chunks = _real("coverage_accented_name_orcl_fy2024.md")
+    assert "| Renée J. James |  |  |  |  |" in text.splitlines()
+    assert missing_lines(text, chunks) == []
+    name = unicodedata.normalize("NFKD", "| Renée J. James |  |  |  |  |")
+    kept = [_chunk(c.text.replace(name, ""), c.context) for c in chunks]
+    assert missing_lines(text, kept) == ["| Renée J. James |  |  |  |  |"]

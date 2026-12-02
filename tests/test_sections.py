@@ -6,6 +6,7 @@ Offline: a fake word tokenizer, ``FakeEmbedder`` and a fake sparse encoder.
 import datetime
 import importlib.util
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -313,3 +314,28 @@ def test_section_without_any_chunk_is_reported_empty():
     result = _run(ITEM1 + rule + ITEM7, sections)
     assert result.coverage["empty_sections"] == ["Part II"]
     assert [p["section"] for p in result.payloads] == ["Item 1", "Item 7"]
+
+
+def test_a_tolerated_section_that_lost_every_line_is_not_reported_empty(monkeypatch):
+    """``empty_sections`` names the sections with nothing to hold, not those that lost it all."""
+    real = sections_module.chunk_markdown
+
+    def lossy(text, **kwargs):
+        chunks = real(text, **kwargs)
+        return [] if text == ITEM4 else chunks
+
+    monkeypatch.setattr(sections_module, "chunk_markdown", lossy)
+    result = _run(ITEM1 + ITEM4 + ITEM7, WITH_ITEM4, options=PRODUCTION, max_missing_lines=1)
+    assert result.coverage["missing"] == 1
+    assert result.coverage["empty_sections"] == []
+    assert "Item 4" not in {p["section"] for p in result.payloads}
+
+
+def test_sections_use_the_public_coverage_helpers():
+    """No private name of ``rag_engine.coverage`` is imported elsewhere."""
+    import ast
+
+    for path in (Path(sections_module.__file__).parent).glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and node.module in ("coverage", "rag_engine.coverage"):
+                assert all(not alias.name.startswith("_") for alias in node.names), path.name
