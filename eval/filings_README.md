@@ -533,3 +533,57 @@ eigenmind becomes the default.
 A passage counts only if it comes from one of the question's `expected_doc_ids` (a sentence repeated
 by another year's 10-K is no hit), and the span comparison is done in NFKD with curly quotes and
 dashes folded to ASCII and zero-width characters dropped, as the index stores text in NFKD.
+
+## The gate against a Qdrant collection
+
+The same questions, scored on a Qdrant collection that already exists (the production hybrid
+collection `company-e5b-v2`) instead of indexes built from FILINGS_DIR. `evaluate_passages`, the span
+rules, difficulty and tags are unchanged; only the retrieval side is: `rag_engine.search.search(...,
+mode="hybrid"|"dense", layout=CollectionLayout(), candidates=50, rrf_k=60)`, with the store, the dense
+model and the BM25 encoder built from `Settings.from_env()`. The collection is checked with
+`check_collection` and never created or written.
+
+```
+python scripts/filings_eval.py eval/filings_v2.jsonl --qdrant-collection company-e5b-v2 \
+    --doc-id-map eval/filings_v2_doc_ids.json --gate like-for-like --mode all --filters all \
+    --exclude-tag chunk-loss,chunk-split --json out.json
+```
+
+**Document ids.** The eval names its filings by eval ids (`msft-10k-fy2024`); production points carry
+their own `doc_id`. `eval/filings_v2_doc_ids.json` maps the 20 eval ids to the production ids. **It is
+committed with `null` values: the pilot (Mac or cloud) fills them** once the 20 filings are in the
+collection, and the script refuses to run against Qdrant while any value is `null`, a production id is
+mapped twice, or an expected filing has no entry. A hit's payload `doc_id` is translated back to its eval
+id before scoring; a document outside the map can never be a hit.
+
+**Filters** (`--filters`): `none` (the gated run), `cik` (`SearchFilters.entity_values` = the payload
+`entity_value`, the CIK, of every expected filing of the question), `cik+year` (plus their filing years,
+from the payload `date`, the filing day, as date bounds from the 1st of January of the earliest to the
+31st of December of the latest: for a two-filing question of non-adjacent years the years between pass
+too), or `all` for the three rows. The CIKs and years are read from one point of each mapped document in
+the collection, so the filters use exactly what the payload holds. Year and issuer confusion being the
+first cause of misses, the filtered rows say how much of the miss rate the payload filters remove.
+
+**Modes** (`--mode`): `hybrid` (default), `dense`, or `all` (dense reported next to hybrid).
+
+**Gates.** Both read **hybrid hit@10 without filters, on every answering question** (the 0.741 above
+scored all 85), and both lines are printed:
+
+```
+GATE like-for-like: PASS (hit@10 0.753 >= 0.711)
+GATE full: PASS (hit@10 0.753 >= 0.650)
+gate applied: like-for-like
+```
+
+| Gate | Threshold | When |
+|---|---|---|
+| `like-for-like` | `--gate-min-hit10` (0.741, v2/section hybrid above) minus `--gate-tolerance` (0.03, the Qdrant BM25 tokeniser against SQLite FTS5) = **0.711** | the pilot: the 20 eval filings alone in the collection, primary documents only, the five-Item cut, title exactly `filing_title`. It isolates the BM25 backend and **blocks**: below it the chantier stops for analysis |
+| `full` | `--gate-full-min` **0.65** (the lower bound of the local interval) | the production configuration (exhibits, every Item, headings context, table year rows) inside the big collection, every other filing a distractor. It blocks only below it |
+
+`--gate` names the one that sets the exit code: 0 when it passes, **4** when it fails. A run without the
+hybrid unfiltered row (`--mode dense`, `--filters cik`) is refused (exit 2): it could not be gated. The
+script cannot see how the collection was built (which documents, which cut, which title): the operator
+picks the gate that matches the run. The JSON rows keep the shape of the local runs (`chunking` is the
+collection, `retrieval` is `<mode>/<filters>`, `chunks` its point count) and add `collection`, `mode`,
+`filters` and `gate` (`{"applied", "like-for-like": {"threshold", "hit_at_10", "passed"}, "full": ...}`
+on the gated row, `null` on the others).

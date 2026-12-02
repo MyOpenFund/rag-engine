@@ -56,6 +56,7 @@ _LIST_FIELDS = (
     ("doc_types", "doc_type"),
     ("languages", "language"),
     ("doc_ids", "doc_id"),
+    ("entity_values", "entity_value"),
 )
 
 
@@ -164,6 +165,11 @@ class SearchFilters:
         changes nothing.**
     ``corpus``
         The one accepted value of the payload field ``corpus``: a non-blank string.
+    ``entity_values``
+        Accepted values of the payload field ``entity_value``, the identifier of the entity a
+        document is about (a company's CIK in the company-filings collections, where
+        ``entity_scheme`` is ``cik``): a list of non-blank strings, compared exactly, like
+        ``doc_ids``.
 
     How they combine:
 
@@ -226,6 +232,7 @@ class SearchFilters:
     date_to: datetime.date | None = None
     corpus: str | None = None
     include_undated: bool = False
+    entity_values: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         for name, _key in _LIST_FIELDS:

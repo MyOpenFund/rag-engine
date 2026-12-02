@@ -33,11 +33,31 @@ first table always scores every question, as their ``difficulty`` stays as measu
 the plumbing, its numbers mean nothing. Every threshold is an option; the sweeps
 (``--sweep-threshold``, ``--sweep-keep-top``, ``--sweep-solver``) add one eigenmind row per
 combination.
+
+**The gate against a Qdrant collection** (``--qdrant-collection NAME``) scores the same questions on
+a collection that already exists (the production hybrid collection, ``company-e5b-v2``) instead of
+local indexes: no FILINGS_DIR, nothing is built, created or written::
+
+    python scripts/filings_eval.py eval/filings_v2.jsonl --qdrant-collection company-e5b-v2 \
+        --doc-id-map eval/filings_v2_doc_ids.json --gate like-for-like --mode all --filters all
+
+The store, the dense model and the BM25 encoder come from ``Settings.from_env()`` (``QDRANT_URL``,
+``QDRANT_API_KEY``, ``RAG_ENGINE_BACKEND``, ``RAG_ENGINE_MODEL_CACHE``, the ``RAG_ENGINE_SPARSE_*``
+settings); the collection is checked (never created) with the hybrid ``CollectionLayout()``.
+``--doc-id-map`` maps each eval document id to its production ``doc_id``: a hit counts when its
+payload ``doc_id`` is the mapped id of an expected filing (``evaluate_passages`` and the span rules
+are unchanged). ``--mode`` is ``hybrid`` (default), ``dense`` or ``all``; ``--filters`` is ``none``
+(default), ``cik`` (the CIKs of the question's expected filings, payload ``entity_value``),
+``cik+year`` (plus their filing years, as date bounds) or ``all``. Two gates read hybrid hit@10
+without filters: ``like-for-like`` (``--gate-min-hit10`` 0.741 minus ``--gate-tolerance`` 0.03) and
+``full`` (``--gate-full-min`` 0.65); both are printed, ``--gate`` chooses the one that sets the exit
+code: 0 when it passes, 4 when it fails.
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import itertools
 import json
@@ -62,8 +82,9 @@ from rag_engine.eval import (
     load_questions,
 )
 from rag_engine.local import DEFAULT_CANDIDATES, DEFAULT_RRF_K, LocalIndex, collection_name, hybrid_search
-from rag_engine.search import Hit, search
+from rag_engine.search import Hit, SearchFilters, search
 from rag_engine.select import DEFAULT_THRESHOLD, select_diverse
+from rag_engine.store import CollectionLayout
 
 #: The chunking profiles compared, by label.
 PROFILES: dict[str, Callable[[], ChunkingOptions]] = {"v1": ChunkingOptions, "v2": ChunkingOptions.v2}
@@ -78,6 +99,23 @@ DECISION_METRIC = "hit_at_10"
 #: The question attributes the breakdown tables split every row by.
 BREAKDOWNS = ("difficulty", "language")
 _FAKE_SPEC = ModelSpec(name="fake", dim=16, passage_prefix="passage: ", query_prefix="query: ")
+
+#: The gate against Qdrant (spec 5.7 and B2). Like-for-like: the local v2/section hybrid hit@10 ...
+DEFAULT_GATE_MIN_HIT10 = 0.741
+#: ... minus what the Qdrant BM25 tokeniser may cost against SQLite FTS5.
+DEFAULT_GATE_TOLERANCE = 0.03
+#: Full: inside the big collection, every other filing a distractor (the local interval's lower bound).
+DEFAULT_GATE_FULL_MIN = 0.65
+#: The two gates; ``--gate`` names the one that sets the exit code.
+GATES = ("like-for-like", "full")
+#: The exit code of a gate that fails.
+GATE_FAILED = 4
+#: The retrievals scored on Qdrant, the gated one first.
+QDRANT_MODES = ("hybrid", "dense")
+#: The payload filters derived from a question's expected filings, the gated one (none) first.
+FILTER_KINDS = ("none", "cik", "cik+year")
+#: The doc_id a hit of a production document outside the map is scored under: never an eval id.
+UNMAPPED_PREFIX = "unmapped:"
 
 
 class _WordTokenizer:
@@ -528,6 +566,331 @@ def decisions(rows: Sequence[Row]) -> list[str]:
     return lines
 
 
+# --- the gate against a Qdrant collection ---------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FilingFacts:
+    """What a filing's payload says of it, for the filters: its CIK and its filing year."""
+
+    cik: str
+    year: int
+
+
+@dataclass(frozen=True)
+class Gate:
+    """One gate: its threshold on hit@10, the hit@10 measured, and whether it passes."""
+
+    name: str
+    threshold: float
+    hit_at_10: float
+    passed: bool
+
+    def line(self) -> str:
+        verdict = "PASS" if self.passed else "FAIL"
+        return f"GATE {self.name}: {verdict} (hit@10 {self.hit_at_10:.3f} >= {self.threshold:.3f})"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"threshold": self.threshold, "hit_at_10": self.hit_at_10, "passed": self.passed}
+
+
+def load_doc_id_map(path: str | Path) -> dict[str, str]:
+    """The map of eval document ids to production ``doc_id``s, a JSON object.
+
+    ``ValueError`` when a value is ``null`` (the pilot has not filled it: a run would score
+    nothing), when a key or value is not a non-blank string, or when two eval ids share a
+    production id (the hits could not be told apart)."""
+    mapping = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(mapping, dict) or not mapping:
+        raise ValueError(f"{path}: the doc-id map must be a non-empty JSON object (eval id -> doc_id)")
+    nulls = sorted(key for key, value in mapping.items() if value is None)
+    if nulls:
+        raise ValueError(
+            f"{path}: null production doc_id for {', '.join(nulls)}: fill the map (the pilot does) "
+            "before scoring against Qdrant"
+        )
+    bad = [(k, v) for k, v in mapping.items() if not k.strip() or not isinstance(v, str) or not v.strip()]
+    if bad:
+        raise ValueError(f"{path}: not a non-blank string: {bad[:5]!r}")
+    shared = sorted({v for v in mapping.values() if list(mapping.values()).count(v) > 1})
+    if shared:
+        raise ValueError(f"{path}: production doc_id mapped from two eval ids: {', '.join(shared)}")
+    return dict(mapping)
+
+
+def check_doc_id_map(mapping: dict[str, str], questions: Sequence[Question]) -> None:
+    """``ValueError`` when an expected filing of ``questions`` has no entry in ``mapping``."""
+    expected = {doc_id for question in questions for doc_id in question.expected_doc_ids or ()}
+    missing = sorted(expected - set(mapping))
+    if missing:
+        raise ValueError(f"the doc-id map has no entry for {', '.join(missing)}")
+
+
+def filing_facts(store: Any, collection: str, mapping: dict[str, str]) -> dict[str, FilingFacts]:
+    """The CIK (payload ``entity_value``) and filing year (of payload ``date``, the filing day) of
+    every filing of ``mapping``, read from one point of its production ``doc_id`` in
+    ``collection``: the values the filters are compared with. ``ValueError`` when a document has
+    no point or its point lacks them."""
+    from qdrant_client import models
+
+    facts = {}
+    for eval_id, doc_id in mapping.items():
+        points, _next = store.client.scroll(
+            collection_name=collection,
+            scroll_filter=models.Filter(
+                must=[models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))]
+            ),
+            limit=1,
+            with_payload=["doc_id", "entity_value", "date"],
+            with_vectors=False,
+        )
+        if not points:
+            raise ValueError(f"{collection}: no point of doc_id {doc_id!r} (eval id {eval_id!r})")
+        payload = points[0].payload or {}
+        cik, date = payload.get("entity_value"), payload.get("date")
+        if not isinstance(cik, str) or not cik or not isinstance(date, str):
+            raise ValueError(f"{collection}: doc_id {doc_id!r} has no entity_value or date in its payload")
+        facts[eval_id] = FilingFacts(cik=cik, year=datetime.date.fromisoformat(date[:10]).year)
+    return facts
+
+
+def question_filters(question: Question, kind: str, facts: dict[str, FilingFacts]) -> SearchFilters | None:
+    """The filters a question is searched with under ``kind``.
+
+    ``none``: the question's own (``None`` for the filings set). ``cik``: the CIKs of its expected
+    filings (``entity_values``). ``cik+year``: plus their filing years, as the date bounds of the
+    first January of the earliest to the last December of the latest (a union of non-adjacent
+    years therefore admits the years between). The question's own filters are kept otherwise; a
+    question without expected filings (an abstention) is searched with its own filters only."""
+    if kind not in FILTER_KINDS:
+        raise ValueError(f"unknown filters {kind!r} (known: {', '.join(FILTER_KINDS)})")
+    if kind == "none" or not question.expected_doc_ids:  # an abstention names no filing
+        return question.filters
+    filings = [facts[doc_id] for doc_id in question.expected_doc_ids]
+    derived: dict[str, Any] = {"entity_values": [f.cik for f in filings]}
+    if kind == "cik+year":
+        years = [f.year for f in filings]
+        derived |= {
+            "date_from": datetime.date(min(years), 1, 1),
+            "date_to": datetime.date(max(years), 12, 31),
+        }
+    return replace(question.filters or SearchFilters(), **derived)
+
+
+def eval_hits(hits: Sequence[Hit], reverse: dict[str, str]) -> list[Hit]:
+    """``hits`` with their production ``doc_id`` replaced by its eval id, so that ``evaluate_passages``
+    compares it with the expected filings; a document outside the map is scored under
+    :data:`UNMAPPED_PREFIX` + its id, which no question expects."""
+    return [
+        replace(hit, doc_id=reverse.get(hit.doc_id or "", f"{UNMAPPED_PREFIX}{hit.doc_id}")) for hit in hits
+    ]
+
+
+def qdrant_resources(modes: Sequence[str]) -> tuple[Any, Embedder, Any]:
+    """The store, dense embedder and (for hybrid) BM25 encoder, all from ``Settings.from_env()``."""
+    from rag_engine.sparse import FastembedBm25
+    from rag_engine.store import QdrantStore
+
+    settings = Settings.from_env()
+    store = QdrantStore(settings=settings)
+    embedder = make_embedder(settings)
+    sparse = FastembedBm25.from_settings(settings) if "hybrid" in modes else None
+    return store, embedder, sparse
+
+
+def run_qdrant(
+    questions: Sequence[Question],
+    *,
+    store: Any,
+    embedder: Embedder,
+    sparse: Any,
+    collection: str,
+    mapping: dict[str, str],
+    modes: Sequence[str] = ("hybrid",),
+    filter_kinds: Sequence[str] = ("none",),
+    layout: CollectionLayout | None = None,
+    k: int = DEFAULT_K,
+    candidates: int = DEFAULT_CANDIDATES,
+    rrf_k: int = DEFAULT_RRF_K,
+    bootstrap_resamples: int = DEFAULT_BOOTSTRAP_RESAMPLES,
+    interval_min_questions: int = DEFAULT_INTERVAL_MIN_QUESTIONS,
+    exclude_tags: Sequence[str] = (),
+) -> list[Row]:
+    """Score every mode x filters on ``collection``, which must exist with ``layout`` (default the
+    hybrid ``CollectionLayout()``): checked, never created or written. Rows are labelled
+    ``chunking`` = the collection, ``retrieval`` = ``<mode>/<filters>``; ``chunks`` is the
+    collection's point count, ``seconds_per_filing`` 0 (nothing is indexed)."""
+    layout = layout or CollectionLayout()
+    check_inputs(questions, [], k)
+    check_doc_id_map(mapping, questions)
+    kept = without_tags(questions, exclude_tags) if exclude_tags else None
+    store.check_collection(collection, embedder.dim, layout=layout)
+    points = store.count(collection)
+    expected = {d for q in questions for d in q.expected_doc_ids or ()}
+    needed = {eval_id: mapping[eval_id] for eval_id in sorted(expected)}
+    facts = filing_facts(store, collection, needed) if set(filter_kinds) - {"none"} else {}
+    reverse = {doc_id: eval_id for eval_id, doc_id in mapping.items()}
+    embedder.encode_query("warm-up")
+    rows: list[Row] = []
+    for mode, kind in itertools.product(modes, filter_kinds):
+
+        def run(question: Question, mode: str = mode, kind: str = kind) -> list[Hit]:
+            hits = search(
+                question.question,
+                collection=collection,
+                store=store,
+                embedder=embedder,
+                filters=question_filters(question, kind, facts),
+                limit=k,
+                max_limit=max(k, candidates),
+                layout=layout,
+                sparse=sparse if mode == "hybrid" else None,
+                mode=mode,
+                candidates=candidates,
+                rrf_k=rrf_k,
+            )
+            return eval_hits(hits, reverse)
+
+        started = time.perf_counter()
+        hits = {question.id: run(question) for question in questions}
+        ms = 1000.0 * (time.perf_counter() - started) / max(len(questions), 1)
+        reports = [
+            evaluate_passages(
+                subset,
+                lambda question, hits=hits: hits[question.id],
+                k=k,
+                bootstrap_resamples=bootstrap_resamples,
+                interval_min_questions=interval_min_questions,
+            )
+            for subset in ((questions,) if kept is None else (questions, kept))
+        ]
+        params = {
+            "collection": collection,
+            "mode": mode,
+            "filters": kind,
+            "candidates": candidates,
+            "rrf_k": rrf_k,
+        }
+        rows.append(
+            Row(collection, f"{mode}/{kind}", reports[0], 0.0, ms, points, params,
+                reports[1] if kept is not None else None)
+        )  # fmt: skip
+    return rows
+
+
+def gates(
+    report: PassageReport,
+    *,
+    min_hit10: float = DEFAULT_GATE_MIN_HIT10,
+    tolerance: float = DEFAULT_GATE_TOLERANCE,
+    full_min: float = DEFAULT_GATE_FULL_MIN,
+) -> dict[str, Gate]:
+    """Both gates on the hit@10 of ``report`` (thresholds rounded to 6 places: 0.741 - 0.03 is 0.711)."""
+    value = report.value(DECISION_METRIC)
+    thresholds = {"like-for-like": round(min_hit10 - tolerance, 6), "full": round(full_min, 6)}
+    return {name: Gate(name, t, value, value >= t) for name, t in thresholds.items()}
+
+
+def gated_row(rows: Sequence[Row]) -> Row:
+    """The row the gates read: hybrid, without filters."""
+    return next(r for r in rows if r.params.get("mode") == "hybrid" and r.params.get("filters") == "none")
+
+
+def format_qdrant_table(rows: Sequence[Row]) -> str:
+    """The Qdrant rows: mode, filters, hit@5, hit@10, MRR@10 with intervals, and the search time."""
+    header = ("mode", "filters", "hit@5", "hit@10", "MRR@10", "ms/search")
+    body = [
+        (row.params["mode"], row.params["filters"], _cell(row.report, "hit_at_5"),
+         _cell(row.report, "hit_at_10"), _cell(row.report, "mrr_10"), f"{row.ms_per_search:.0f}")
+        for row in rows
+    ]  # fmt: skip
+    widths = [max(len(line[i]) for line in (header, *body)) for i in range(len(header))]
+    return "\n".join(
+        "  ".join(cell.ljust(width) for cell, width in zip(line, widths, strict=True))
+        for line in (header, *body)
+    )
+
+
+def _choices(value: str, known: Sequence[str]) -> list[str]:
+    return list(known) if value == "all" else [value]
+
+
+def main_qdrant(args: argparse.Namespace, p: argparse.ArgumentParser) -> int:
+    """``--qdrant-collection``: score the collection, print both gates, exit 0 or :data:`GATE_FAILED`."""
+    if args.filings is not None:
+        p.error("FILINGS_DIR is not read with --qdrant-collection: give the question file only")
+    if args.doc_id_map is None:
+        p.error("--qdrant-collection needs --doc-id-map (eval id -> production doc_id)")
+    modes = _choices(args.mode, QDRANT_MODES)
+    kinds = _choices(args.filters, FILTER_KINDS)
+    if "hybrid" not in modes or "none" not in kinds:
+        p.error("the gates read hybrid hit@10 without filters: --mode hybrid or all, --filters none or all")
+    questions = load_questions(args.questions)
+    check_inputs(questions, [], args.k)
+    exclude_tags = [t.strip() for t in args.exclude_tag.split(",") if t.strip()]
+    if exclude_tags:
+        without_tags(questions, exclude_tags)
+    mapping = load_doc_id_map(args.doc_id_map)
+    check_doc_id_map(mapping, questions)
+    store, embedder, sparse = qdrant_resources(modes)
+    rows = run_qdrant(
+        questions,
+        store=store,
+        embedder=embedder,
+        sparse=sparse,
+        collection=args.qdrant_collection,
+        mapping=mapping,
+        modes=modes,
+        filter_kinds=kinds,
+        k=args.k,
+        candidates=args.candidates,
+        rrf_k=args.rrf_k,
+        bootstrap_resamples=args.resamples,
+        interval_min_questions=args.min_questions,
+        exclude_tags=exclude_tags,
+    )
+    gated = gated_row(rows)
+    result = gates(
+        gated.report,
+        min_hit10=args.gate_min_hit10,
+        tolerance=args.gate_tolerance,
+        full_min=args.gate_full_min,
+    )
+    questions_sha256 = hashlib.sha256(args.questions.read_bytes()).hexdigest()
+    print(
+        f"collection {args.qdrant_collection} ({rows[0].chunks} points), {len(questions)} questions "
+        f"({args.questions}, sha256 {questions_sha256[:12]}), doc-id map {args.doc_id_map}\n"
+    )
+    print(format_qdrant_table(rows))
+    for attribute in BREAKDOWNS:
+        print(f"\nby {attribute} (no interval: small groups)\n")
+        print(format_breakdown(rows, attribute))
+    if exclude_tags:
+        excluded = [replace(row, report=row.excluding) for row in rows if row.excluding is not None]
+        left = len(excluded[0].report.results) if excluded else 0
+        print(f"\nwithout the questions tagged {', '.join(exclude_tags)} ({left} answering questions left)\n")
+        print(format_qdrant_table(excluded))
+    print()
+    for gate in result.values():
+        print(gate.line())
+    print(f"gate applied: {args.gate}")
+    if args.json:
+        payload = [
+            {"chunking": r.chunking, "retrieval": r.retrieval, "params": r.params, "chunks": r.chunks,
+             "seconds_per_filing": r.seconds_per_filing, "ms_per_search": r.ms_per_search,
+             "questions_sha256": questions_sha256, "report": r.report.to_dict(),
+             **{f"by_{a}": breakdown(r.report, a) for a in BREAKDOWNS},
+             **({"excluding": {"tags": exclude_tags, "report": r.excluding.to_dict()}}
+                if r.excluding is not None else {}),
+             "collection": args.qdrant_collection, "mode": r.params["mode"], "filters": r.params["filters"],
+             "gate": ({"applied": args.gate, **{n: g.to_dict() for n, g in result.items()}}
+                      if r is gated else None)}
+            for r in rows
+        ]  # fmt: skip
+        args.json.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
+    return 0 if result[args.gate].passed else GATE_FAILED
+
+
 def _floats(text: str) -> list[float]:
     return [float(part) for part in text.split(",") if part.strip()]
 
@@ -538,7 +901,12 @@ def _ints(text: str) -> list[int]:
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("filings", type=Path, help="directory of <doc_id>.md filings with <doc_id>.json sidecars")
+    p.add_argument(
+        "filings",
+        type=Path,
+        nargs="?",
+        help="directory of <doc_id>.md filings with <doc_id>.json sidecars (none with --qdrant-collection)",
+    )
     p.add_argument("questions", type=Path, help="question file with expected_spans (JSON Lines)")
     p.add_argument("--backend", choices=("onnx", "fake"), default="onnx")
     p.add_argument("--model", default=Settings().model_name, help="embedding model (default: the engine's)")
@@ -578,11 +946,53 @@ def parser() -> argparse.ArgumentParser:
         help="comma-separated tags (e.g. chunk-loss): also print the headline without their questions",
     )
     p.add_argument("--json", type=Path, default=None, help="also write the rows as JSON to this file")
+    q = p.add_argument_group("gate against a Qdrant collection (the options above for indexing are not read)")
+    q.add_argument(
+        "--qdrant-collection",
+        default=None,
+        help="score this existing collection instead of local indexes (store, models from the environment)",
+    )
+    q.add_argument(
+        "--doc-id-map", type=Path, default=None, help="JSON object: eval doc id -> production doc_id"
+    )
+    q.add_argument(
+        "--mode", choices=(*QDRANT_MODES, "all"), default="hybrid", help="retrieval (default: hybrid)"
+    )
+    q.add_argument(
+        "--filters",
+        choices=(*FILTER_KINDS, "all"),
+        default="none",
+        help="payload filters from each question's expected filings (default: none)",
+    )
+    q.add_argument("--gate", choices=GATES, default="like-for-like", help="the gate that sets the exit code")
+    q.add_argument(
+        "--gate-min-hit10",
+        type=float,
+        default=DEFAULT_GATE_MIN_HIT10,
+        help="like-for-like reference: the local v2/section hybrid hit@10 (default: 0.741)",
+    )
+    q.add_argument(
+        "--gate-tolerance",
+        type=float,
+        default=DEFAULT_GATE_TOLERANCE,
+        help="like-for-like allowance for the Qdrant BM25 backend (default: 0.03)",
+    )
+    q.add_argument(
+        "--gate-full-min",
+        type=float,
+        default=DEFAULT_GATE_FULL_MIN,
+        help="full gate, inside the big collection (default: 0.65)",
+    )
     return p
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = parser().parse_args(argv)
+    p = parser()
+    args = p.parse_args(argv)
+    if args.qdrant_collection is not None:
+        return main_qdrant(args, p)
+    if args.filings is None:
+        p.error("FILINGS_DIR is required (or --qdrant-collection)")
     filings = load_filings(args.filings)
     questions = load_questions(args.questions)
     profiles = [p.strip() for p in args.profiles.split(",") if p.strip()]

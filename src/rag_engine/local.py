@@ -238,6 +238,7 @@ def _filter_sql(filters: SearchFilters | None) -> tuple[str, list[Any]]:
         (filters.source_codes, "source_code"),
         (filters.doc_types, "doc_type"),
         (filters.languages, "language"),
+        (filters.entity_values, "entity_value"),
     ):
         if values is not None:
             clauses.append(f"{_json(key)} IN (SELECT value FROM json_each(?))")

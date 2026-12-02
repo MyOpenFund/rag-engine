@@ -261,7 +261,9 @@ def test_from_mapping_mixes_nulls_and_values():
     assert filters == SearchFilters(doc_types=["A1"])
 
 
-ALLOWED = "source_codes, doc_types, languages, doc_ids, date_from, date_to, corpus, include_undated"
+ALLOWED = (
+    "source_codes, doc_types, languages, doc_ids, date_from, date_to, corpus, include_undated, entity_values"
+)
 
 
 @pytest.mark.parametrize(
@@ -362,6 +364,7 @@ def test_every_field_defaults_to_no_restriction():
         "date_to",
         "corpus",
         "include_undated",
+        "entity_values",
     ]
 
 

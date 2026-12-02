@@ -450,6 +450,7 @@ The keys are the field names below. A missing key and a `null` both mean "not se
 | `date_from`, `date_to` | `date_start` and `date_end`, or `date` (see below) | a `datetime.date`, or a string written exactly `YYYY-MM-DD` |
 | `include_undated` | none | `True` or `False` (the default); a JSON `true` or `false`, never `1` or `"true"` |
 | `corpus` | `corpus` | one non-blank string |
+| `entity_values` | `entity_value` | a list of non-blank strings, matched exactly: the entity a document is about (a company's CIK in the company-filings collections) |
 
 - Fields are combined with **AND**; the values of one list with **OR**.
 - `None` (the default) is the only way to write "no restriction". **An empty list is refused**: it could mean "match nothing" as well as "match everything", and the two give opposite results.
@@ -628,6 +629,22 @@ print(report.format())  # report.to_dict() for JSON
 ```
 
 `run(question)` returns the passages best first, from any retrieval. A passage is a hit when `span_hit` finds a span in it (NFKD, case, white space and typography folded) and it comes from one of the question's `expected_doc_ids`. Intervals resample the questions (`bootstrap_resamples`, default 1000) and are given from `interval_min_questions` (default 20) questions up. A question that abstains is searched and reported apart (`PassageAbstention`), never scored. The filings set (`eval/filings_v1.jsonl`), its checker, its measurement script, its provisional results and their caveats are described in [eval/filings_README.md](https://github.com/MyOpenFund/rag-engine/blob/main/eval/filings_README.md).
+
+**The passage gate against a Qdrant collection.** `scripts/filings_eval.py` also scores the filings set on a collection that already exists, such as the production hybrid collection `company-e5b-v2`, with the same `evaluate_passages` and span rules (only the retrieval changes; the script never creates or writes the collection):
+
+```
+python scripts/filings_eval.py eval/filings_v2.jsonl --qdrant-collection company-e5b-v2 \
+    --doc-id-map eval/filings_v2_doc_ids.json --mode all --filters all --json out.json
+```
+
+The store, the dense model and the BM25 encoder come from `Settings.from_env()`. `--doc-id-map` maps each eval document id to its production `doc_id` (a hit counts when its payload `doc_id` is the mapped id of an expected filing); a map with a `null` is refused. `--mode` is `hybrid` (default), `dense` or `all`; `--filters` is `none` (default), `cik` (`SearchFilters.entity_values`, the CIKs of the question's expected filings), `cik+year` (plus their filing years as date bounds) or `all`. Two gates read hybrid hit@10 without filters, and both are printed (`GATE like-for-like: PASS (hit@10 0.753 >= 0.711)`):
+
+| Gate | Threshold (options, defaults) | Run it applies to |
+|---|---|---|
+| `like-for-like` | `--gate-min-hit10` 0.741 minus `--gate-tolerance` 0.03 = 0.711 | the 20 eval filings alone, primary documents, five-Item cut, title `filing_title`: isolates the Qdrant BM25 backend from SQLite FTS5 |
+| `full` | `--gate-full-min` 0.65 | the production configuration inside the big collection, every other filing a distractor |
+
+`--gate` (default `like-for-like`) chooses the gate that sets the exit code: **0** when it passes, **4** when it fails (2 for bad arguments). The JSON rows keep the shape of the local runs and add `collection`, `mode`, `filters` and `gate` (on the gated row). [eval/filings_README.md](https://github.com/MyOpenFund/rag-engine/blob/main/eval/filings_README.md) has the details.
 
 ## Supported formats and OCR
 
