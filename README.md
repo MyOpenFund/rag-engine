@@ -296,6 +296,10 @@ None of these comes from a producer of the corpus; a source that writes one shou
 
 `date_start` and `date_end` cannot be given in the metadata (`rag_engine.schema.DERIVED_KEYS`): a pair that disagreed with `date` would make a search answer two ways.
 
+### Re-ingesting a document in place
+
+`QdrantStore.delete_other_points(collection, doc_id, keep)` deletes the points of one document whose id is not in `keep` and returns how many. `rag_engine.spool.load_spool` calls it after its upsert, so a filing re-embedded with fewer chunks leaves no stale tail: one spool holds all the points of one document, and loading a second spool with the same `doc_id` replaces the first. If the delete fails, the new points are written and the stale tail remains; loading the same spool again finishes the job. Only points whose `doc_id` matches are touched.
+
 ### Correcting the payload of a document
 
 `QdrantStore.set_payload(collection, doc_id, fields)` sets payload keys on every point of one document, without a new embedding: the vectors are not sent, read or rewritten, the ids and the other keys do not change. It returns the number of points of the document; a document without any point gives 0 and writes nothing.
