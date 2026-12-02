@@ -885,14 +885,17 @@ class QdrantStore:
     def query(
         self,
         collection: str,
-        vector: Sequence[float],
+        vector: Sequence[float] | models.SparseVector,
         *,
         query_filter: models.Filter | None = None,
         limit: int,
+        using: str | None = None,
     ) -> list[Any]:
         """The ``limit`` points of ``collection`` closest to ``vector``, best first.
 
-        One request: a dense search on the unnamed vector, restricted to the points that pass
+        One request: a dense search on the unnamed vector (or, with ``using``, on the named
+        vector of that name; ``vector`` is then a :class:`~qdrant_client.models.SparseVector`
+        for a sparse one), restricted to the points that pass
         ``query_filter`` when one is given. The points come with their payload and their
         score, without their vector. ``limit`` must be an integer >= 1, else ``ValueError``.
 
@@ -910,11 +913,12 @@ class QdrantStore:
         try:
             response = self._client.query_points(
                 collection_name=collection,
-                query=list(vector),
+                query=vector if isinstance(vector, models.SparseVector) else list(vector),
                 query_filter=query_filter,
                 limit=limit,
                 with_payload=True,
                 with_vectors=False,
+                **({} if using is None else {"using": using}),  # the request of a single layout is unchanged
             )
         except Exception as exc:
             _raise_auth(exc)
