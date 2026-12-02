@@ -61,6 +61,8 @@ import datetime
 import hashlib
 import itertools
 import json
+import math
+import re
 import sys
 import tempfile
 import time
@@ -627,7 +629,8 @@ class Gate:
 def load_doc_id_map(path: str | Path) -> dict[str, str]:
     """The map of eval document ids to production ``doc_id``s, a JSON object.
 
-    ``ValueError`` when a value is ``null`` (the pilot has not filled it: a run would score
+    ``ValueError`` (an :class:`EvalInputError`) when the file cannot be read or is not JSON, when a
+    value is ``null`` (the pilot has not filled it: a run would score
     nothing), when a key or value is not a non-blank string, or when two eval ids share a
     production id (the hits could not be told apart), or when a key is written twice (JSON keeps
     the last silently)."""
@@ -639,7 +642,12 @@ def load_doc_id_map(path: str | Path) -> dict[str, str]:
             raise EvalInputError(f"{path}: key {', '.join(twice)} written twice")
         return dict(pairs)
 
-    mapping = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique)
+    try:
+        mapping = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique)
+    except OSError as exc:
+        raise EvalInputError(f"{path}: cannot read the doc-id map: {exc.strerror or exc}") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise EvalInputError(f"{path}: the doc-id map is not valid JSON: {exc}") from exc
     if not isinstance(mapping, dict) or not mapping:
         raise EvalInputError(f"{path}: the doc-id map must be a non-empty JSON object (eval id -> doc_id)")
     nulls = sorted(key for key, value in mapping.items() if value is None)
@@ -913,7 +921,11 @@ def _main_qdrant(args: argparse.Namespace, p: argparse.ArgumentParser) -> int:
     kinds = _choices(args.filters, FILTER_KINDS)
     if "hybrid" not in modes or "none" not in kinds:
         p.error("the gates read hybrid hit@10 without filters: --mode hybrid or all, --filters none or all")
-    questions = load_questions(args.questions)
+    try:
+        questions = load_questions(args.questions)
+    except OSError as exc:
+        reason = exc.strerror or exc
+        raise EvalInputError(f"{args.questions}: cannot read the question file: {reason}") from exc
     check_inputs(questions, [], args.k)
     exclude_tags = [t.strip() for t in args.exclude_tag.split(",") if t.strip()]
     if exclude_tags:
@@ -981,6 +993,22 @@ def _main_qdrant(args: argparse.Namespace, p: argparse.ArgumentParser) -> int:
         ]  # fmt: skip
         args.json.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
     return 0 if result[args.gate].passed else GATE_FAILED
+
+
+def _sha256_prefix(text: str) -> str:
+    """A sha256 or a prefix of one: 12 to 64 hex digits, lower-cased (an empty prefix would match all)."""
+    value = text.strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{12,64}", value):
+        raise argparse.ArgumentTypeError(f"expected 12 to 64 hex digits of a sha256, got {text!r}")
+    return value
+
+
+def _non_negative(text: str) -> float:
+    """A finite float >= 0 (a gate threshold or tolerance)."""
+    value = float(text)
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError(f"expected a number >= 0, got {text!r}")
+    return value
 
 
 def _floats(text: str) -> list[float]:
@@ -1059,26 +1087,28 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("--gate", choices=GATES, default="like-for-like", help="the gate that sets the exit code")
     q.add_argument(
         "--gate-min-hit10",
-        type=float,
+        type=_non_negative,
         default=DEFAULT_GATE_MIN_HIT10,
         help="like-for-like reference: the local v2/section hybrid hit@10 (default: 0.741)",
     )
     q.add_argument(
         "--gate-tolerance",
-        type=float,
+        type=_non_negative,
         default=DEFAULT_GATE_TOLERANCE,
         help="like-for-like allowance for the Qdrant BM25 backend (default: 0.03)",
     )
     q.add_argument(
         "--gate-full-min",
-        type=float,
+        type=_non_negative,
         default=DEFAULT_GATE_FULL_MIN,
         help="full gate, inside the big collection (default: 0.65)",
     )
     q.add_argument(
         "--gate-reference-sha256",
+        type=_sha256_prefix,
         default=DEFAULT_GATE_REFERENCE_SHA256,
-        help="sha256 (prefix) of the question file the reference was measured on; another warns",
+        help="sha256 (a prefix of at least 12 hex digits) of the question file the reference was "
+        "measured on; another warns",
     )
     return p
 

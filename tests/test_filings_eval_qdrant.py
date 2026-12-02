@@ -431,3 +431,56 @@ def test_end_to_end_on_a_local_qdrant_collection(monkeypatch, tmp_path, capsys):
     assert code == 0  # three documents, k = 10: every passage is in every list
     assert len(rows) == 6 and all(r["report"]["hit_at_10"]["value"] == 1.0 for r in rows)
     assert "GATE like-for-like: PASS (hit@10 1.000 >= 0.711)" in capsys.readouterr().out
+
+
+def _main_refused(monkeypatch, tmp_path, capsys, *, questions=None, mapping=None, extra=()):
+    """Run the Qdrant mode on the given files; return the exit code and stderr."""
+    module = _script()
+    store = FakeStore(ALL_HIT)
+    monkeypatch.setattr(module, "qdrant_resources", lambda modes: (store, FakeEmbedder(SPEC), WordEncoder()))
+    qpath, mpath = _files(tmp_path)
+    argv = [str(questions or qpath), "--qdrant-collection", COLLECTION, "--doc-id-map", str(mapping or mpath)]
+    code = module.main([*argv, *extra])
+    assert store.queries == []
+    return code, capsys.readouterr().err
+
+
+@pytest.mark.parametrize("content", ['{"acme-10k-fy2024": ', "not json", ""])
+def test_a_malformed_doc_id_map_is_refused_in_one_line(monkeypatch, tmp_path, capsys, content):
+    bad = tmp_path / "bad-map.json"
+    bad.write_text(content, encoding="utf-8")
+    code, err = _main_refused(monkeypatch, tmp_path, capsys, mapping=bad)
+    assert code == 2 and "EvalInputError" in err and "bad-map.json" in err
+    assert "Traceback" not in err and len(err.strip().splitlines()) == 1
+
+
+def test_a_missing_doc_id_map_is_refused_in_one_line(monkeypatch, tmp_path, capsys):
+    code, err = _main_refused(monkeypatch, tmp_path, capsys, mapping=tmp_path / "absent.json")
+    assert code == 2 and "EvalInputError" in err and "absent.json" in err
+    assert len(err.strip().splitlines()) == 1
+
+
+def test_a_missing_question_file_is_refused_in_one_line(monkeypatch, tmp_path, capsys):
+    code, err = _main_refused(monkeypatch, tmp_path, capsys, questions=tmp_path / "absent.jsonl")
+    assert code == 2 and "EvalInputError" in err and "absent.jsonl" in err
+    assert len(err.strip().splitlines()) == 1
+
+
+@pytest.mark.parametrize("sha", ["", "ada06", "  ", "xyz062c38036", "ada062c3803g"])
+def test_the_reference_sha256_needs_twelve_hex_digits(monkeypatch, tmp_path, capsys, sha):
+    with pytest.raises(SystemExit) as raised:
+        _main_refused(monkeypatch, tmp_path, capsys, extra=("--gate-reference-sha256", sha))
+    assert raised.value.code == 2 and "--gate-reference-sha256" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("option", ["--gate-min-hit10", "--gate-tolerance", "--gate-full-min"])
+def test_negative_gate_values_are_refused(monkeypatch, tmp_path, capsys, option):
+    with pytest.raises(SystemExit) as raised:
+        _main_refused(monkeypatch, tmp_path, capsys, extra=(option, "-0.1"))
+    assert raised.value.code == 2 and option in capsys.readouterr().err
+
+
+def test_a_full_sha256_and_upper_case_are_accepted(monkeypatch, tmp_path, capsys):
+    module = _script()
+    args = module.parser().parse_args(["q.jsonl", "--gate-reference-sha256", "ADA062C38036" + "0" * 52])
+    assert args.gate_reference_sha256 == "ada062c38036" + "0" * 52

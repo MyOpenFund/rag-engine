@@ -647,7 +647,7 @@ The store, the dense model and the BM25 encoder come from `Settings.from_env()`.
 | `like-for-like` | `--gate-min-hit10` 0.741 minus `--gate-tolerance` 0.03 = 0.711 | the 20 eval filings alone, primary documents, five-Item cut, title `filing_title`: isolates the Qdrant BM25 backend from SQLite FTS5 |
 | `full` | `--gate-full-min` 0.65 | the production configuration inside the big collection, every other filing a distractor |
 
-`--gate` (default `like-for-like`) chooses the gate that sets the exit code: **0** when it passes, **4** when it fails, **2** when the run is refused, with one line on stderr (bad arguments, an unusable question file or doc-id map, a mapped filing absent from the collection, a missing collection, a refused key). The JSON rows keep the shape of the local runs and add `collection`, `mode`, `filters` and `gate` (on the gated row). [eval/filings_README.md](https://github.com/MyOpenFund/rag-engine/blob/main/eval/filings_README.md) has the details.
+`--gate` (default `like-for-like`) chooses the gate that sets the exit code: **0** when it passes, **4** when it fails, **2** when the run is refused, with one line on stderr (bad arguments, an unusable question file or doc-id map, a mapped filing absent from the collection, a missing collection, a refused key). The gate thresholds and tolerance must be numbers >= 0; `--gate-reference-sha256` (the question file the 0.741 was measured on) takes 12 to 64 hex digits. The JSON rows keep the shape of the local runs and add `collection`, `mode`, `filters` and `gate` (on the gated row). [eval/filings_README.md](https://github.com/MyOpenFund/rag-engine/blob/main/eval/filings_README.md) has the details.
 
 ## Supported formats and OCR
 
