@@ -27,8 +27,10 @@ and `search` without `mode` behave as in 0.2.1.
   point carries `context` (title and headings, `build_payload(..., context=)`), and the embedded text is
   the context then the text. v1 points are unchanged.
 - **Coverage gate** (`rag_engine.coverage`: `missing_lines`, `CoverageError`; `section_points(...,
-  max_missing_lines=0)`): the lines with a letter that no chunk (text or context) holds, counted by
-  occurrence. A filing whose section loses more lines than that is refused before anything is embedded.
+  max_missing_lines=0, check_digit_lines=True)`): the lines with a letter or a digit that no chunk
+  (text or context) holds, counted by occurrence; a line the chunker cut into windows is held when
+  consecutive chunks cover it in order. A filing whose section loses more lines than that is refused
+  before anything is embedded. `check_digit_lines=False` checks lines with a letter only.
 - **Hybrid collection layout** (`rag_engine.store`: `CollectionLayout`, `SINGLE`, `COMPANY_INDEXES`):
   a named dense vector and a `bm25` sparse vector with the IDF modifier, int8 scalar quantisation kept
   in RAM, vectors, payload and sparse index on disk. `ensure_collection` and `check_collection` take

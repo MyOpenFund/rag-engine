@@ -170,6 +170,36 @@ def test_max_missing_lines_tolerates_that_many(monkeypatch):
     assert result.coverage["missing"] == 1
 
 
+def test_digit_lines_are_checked_unless_turned_off(monkeypatch):
+    real = sections_module.chunk_markdown
+
+    def drops_digit_lines(text, **kwargs):
+        return [
+            Chunk("\n".join(x for x in c.text.splitlines() if not x.strip().isdigit()), c.page, c.context)
+            for c in real(text, **kwargs)
+        ]
+
+    monkeypatch.setattr(sections_module, "chunk_markdown", drops_digit_lines)
+    item7 = ITEM7 + "2024\n\n"  # a line of digits only
+    markdown = FRONT + ITEM1 + item7 + EX31
+    sections = _tile(
+        ("front", "other", FRONT),
+        ("Item 1", "item", ITEM1),
+        ("Item 7", "item", item7),
+        ("EX-31", "exhibit", EX31),
+    )
+    with pytest.raises(CoverageError) as raised:
+        _run(markdown, sections, options=PRODUCTION)
+    assert raised.value.missing == ["2024"]
+    assert _run(markdown, sections, options=PRODUCTION, check_digit_lines=False).coverage["missing"] == 0
+
+
+@pytest.mark.parametrize("bad", [1, None, "yes"])
+def test_check_digit_lines_is_checked(bad):
+    with pytest.raises(TypeError, match="check_digit_lines"):
+        _run(check_digit_lines=bad)
+
+
 def test_metadata_cannot_set_section():
     assert {"section", "section_kind", "context"} <= set(RESERVED_KEYS)
     embedder = FakeEmbedder(SPEC)
@@ -309,7 +339,7 @@ def test_zero_length_sections_at_a_shared_offset_in_any_order():
 
 
 def test_section_without_any_chunk_is_reported_empty():
-    rule = "---\n\n12\n\n"  # not blank, but no line a chunk must hold
+    rule = "---\n\n***\n\n"  # not blank, but no line a chunk must hold (rules only)
     sections = _tile(("Item 1", "item", ITEM1), ("Part II", "other", rule), ("Item 7", "item", ITEM7))
     result = _run(ITEM1 + rule + ITEM7, sections)
     assert result.coverage["empty_sections"] == ["Part II"]
@@ -350,7 +380,7 @@ def test_a_filing_without_any_chunk_calls_no_encoder_and_has_a_2d_dense():
         def encode_passages(self, texts):
             raise AssertionError("encode_passages called for zero chunks")
 
-    rule = "---\n\n12\n"
+    rule = "---\n\n***\n"
     result = _run(rule, _tile(("Other", "other", rule)), embedder=NoCall(SPEC), sparse=NoSparse())
     assert result.ids == [] and result.sparse == [] and result.payloads == []
     assert result.dense.shape == (0, SPEC.dim) and result.dense.dtype == np.float32

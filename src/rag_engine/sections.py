@@ -141,6 +141,7 @@ def section_points(
     skip_section: Callable[[Section], bool] = lambda s: False,
     max_missing_lines: int = 0,
     ingestion_date: str | None = None,
+    check_digit_lines: bool = True,
 ) -> SectionPoints:
     """Chunk, check and embed one filing; return its points, or raise and embed nothing.
 
@@ -161,6 +162,9 @@ def section_points(
       ``doc_id``. All sections are checked **before any embedder call**, dense or sparse.
       Company filings need ``options`` with ``min_chunk_word_count=0``; under plain v2 a section
       of fewer than 15 words gives no chunk and is refused here.
+    - ``check_digit_lines`` (default True): lines of digits without a letter (a numeric table
+      row, a page number) are checked too; False checks lines with a letter only, as 0.3.0
+      drafts did. Rules and blank lines are never checked.
     - Chunk numbers run 0..n-1 over the kept sections in order; the id of chunk ``n`` is
       ``point_id(doc_id, 0, n)`` (a Markdown filing has no pages).
     - The payload is ``build_payload(doc_id, metadata, filename=filename, chunk_number=n,
@@ -180,6 +184,10 @@ def section_points(
     if isinstance(max_missing_lines, bool) or not isinstance(max_missing_lines, int) or max_missing_lines < 0:
         raise ValueError(
             f"max_missing_lines must be an integer >= 0, got {max_missing_lines!r} (document {doc_id!r})"
+        )
+    if not isinstance(check_digit_lines, bool):
+        raise TypeError(
+            f"check_digit_lines must be True or False, got {check_digit_lines!r} (document {doc_id!r})"
         )
     if ingestion_date is not None and (not isinstance(ingestion_date, str) or not ingestion_date.strip()):
         raise ValueError(
@@ -204,12 +212,14 @@ def section_points(
             empty.append(section.name)
             continue
         chunks = chunk_markdown(text, options=options, title=title, tokenizer=tokenizer)
-        lost = missing_lines(text, chunks)
+        lost = missing_lines(text, chunks, digit_lines=check_digit_lines)
         if len(lost) > max_missing_lines:
             raise CoverageError(lost, section=section.name, doc_id=doc_id)
-        lines += len(checked_lines(text))
+        lines += len(checked_lines(text, digit_lines=check_digit_lines))
         missing += len(lost)
-        if not chunks and not lost:  # nothing a chunk must hold (rules, page numbers): no point, no failure
+        # Nothing a chunk must hold (rules; page numbers when digit lines are not checked): no
+        # point, no failure.
+        if not chunks and not lost:
             empty.append(section.name)
         kept.extend((section, chunk) for chunk in chunks)
 

@@ -23,20 +23,21 @@ def _chunk(text, context=None):
 def test_full_coverage_returns_empty():
     chunks = [
         _chunk("Revenue grew 12 % in 2024.", "Title › Item 7. Management's Discussion"),
-        _chunk("Capital expenditures were $3.1 billion."),
+        _chunk("Capital expenditures were $3.1 billion.\n\n12"),
     ]
     assert missing_lines(TEXT, chunks) == []
 
 
 def test_dropped_line_reported():
     chunks = [_chunk("# Item 7. Management's Discussion\n\nRevenue grew 12 % in 2024.")]
-    assert missing_lines(TEXT, chunks) == ["Capital expenditures were $3.1 billion."]
+    # The page number "12" is lost with it: digit lines are checked.
+    assert missing_lines(TEXT, chunks) == ["Capital expenditures were $3.1 billion.", "12"]
 
 
 def test_line_in_context_counts():
     chunks = [
         _chunk(
-            "Revenue grew 12 % in 2024.\n\nCapital expenditures were $3.1 billion.",
+            "Revenue grew 12 % in 2024.\n\nCapital expenditures were $3.1 billion.\n\n12",
             "Title › Item 7. Management's Discussion",
         )
     ]
@@ -48,8 +49,17 @@ def test_repeated_line_counted_by_occurrence():
     assert missing_lines(text, [_chunk("Risk factors")]) == ["Risk factors"]
 
 
-def test_rules_and_page_numbers_are_not_lines():
-    assert missing_lines("---\n\n12\n", []) == []
+def test_rules_are_not_lines():
+    assert missing_lines("---\n\n***\n", []) == []
+
+
+def test_digit_only_lines_are_checked_unless_turned_off():
+    """A numeric table row or a page number is held to account by default (Marc, 2026-12-02)."""
+    text = "Revenue\n\n| $ 41,443 | 37,012 |\n\n12\n"
+    assert missing_lines(text, [_chunk("Revenue")]) == ["| $ 41,443 | 37,012 |", "12"]
+    assert missing_lines(text, [_chunk("Revenue\n| $ 41,443 | 37,012 |\n12")]) == []
+    assert missing_lines(text, [_chunk("Revenue")], digit_lines=False) == []
+    assert checked_lines(text, digit_lines=False) == ["Revenue"]
 
 
 def test_coverage_error_message_names_section_and_count():
@@ -65,9 +75,10 @@ def test_coverage_error_message_names_section_and_count():
 # NFKD), and a paragraph longer than the token cap (the chunker cuts it in overlapping windows).
 
 
-def test_checked_lines_are_the_distinct_lines_with_a_letter():
+def test_checked_lines_are_the_distinct_lines_with_a_letter_or_a_digit():
     text = "# Title\n\n---\n\n12\n\nRevenue\nRevenue\nΩμέγα\n"
-    assert checked_lines(text) == ["# Title", "Revenue", "Ωμέγα"]
+    assert checked_lines(text) == ["# Title", "12", "Revenue", "Ωμέγα"]
+    assert checked_lines(text, digit_lines=False) == ["# Title", "Revenue", "Ωμέγα"]
 
 
 def test_composed_and_decomposed_accents_match():
@@ -139,6 +150,13 @@ def test_a_dropped_window_of_a_long_line_is_reported():
     assert missing_lines(LONG + "\n", _windows((0, 12), (19, 30))) == [LONG]
     assert missing_lines(LONG + "\n", _windows((9, 21), (19, 30))) == [LONG]
     assert missing_lines(LONG + "\n", _windows((0, 12), (9, 21))) == [LONG]
+
+
+def test_windows_of_non_consecutive_chunks_do_not_cover():
+    """A windowed line is cut over successive chunks: pieces scattered across the text are not it."""
+    chunks = _windows((0, 12), (9, 21), (19, 30))
+    chunks.insert(1, _chunk("an unrelated paragraph", "T › Risk Factors"))
+    assert missing_lines(LONG + "\n", chunks) == [LONG]
 
 
 def test_windows_out_of_order_do_not_cover():

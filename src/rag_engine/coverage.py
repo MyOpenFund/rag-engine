@@ -2,8 +2,9 @@
 
 A chunker may drop text silently (the 0.2.0 front-matter bug lost the first page of 54 section
 pieces of twenty 10-Ks). :func:`missing_lines` is the check that catches it: every line of the
-text that carries a letter (prose, titles, table rows; not rules or page numbers), in any script,
-must be held by the chunks at least as many times as the text has it.
+text that carries a letter or a digit (prose, titles, table rows, numeric rows, page numbers; not
+rules), in any script, must be held by the chunks at least as many times as the text has it.
+``digit_lines=False`` checks lines with a letter only.
 
 How a line is held:
 
@@ -14,9 +15,9 @@ How a line is held:
   that carry it, since v2 repeats it on every chunk under the heading.
 - **By windows**, for a line the chunker had to cut (a paragraph or a table row longer than the
   token cap, cut in windows of words with ``overlap_tokens`` of overlap): the line is held when
-  whole lines of successive chunks, one per chunk and in chunk order, run over it from its first
-  word to its last, each starting within or right after the words the previous ones held. A
-  dropped window leaves a gap, and the line is missing.
+  whole lines of consecutive chunks (numbers n, n+1, ...), one per chunk and in chunk order, run
+  over it from its first word to its last, each starting within or right after the words the
+  previous ones held. A dropped window leaves a gap, and the line is missing.
 
 Counting occurrences, rather than testing containment, keeps a lost line from being masked by the
 same words elsewhere (a table of contents line and the table row that repeats it). Both sides are
@@ -36,8 +37,11 @@ from .errors import RagEngineError
 
 __all__ = ["CoverageError", "checked_lines", "missing_lines"]
 
-#: A letter, in any script (after folding): the test for a line the check holds to account.
+#: A letter, in any script (after folding).
 _LETTER = re.compile(r"[^\W\d_]")
+#: A letter or a digit, in any script: the test for a line the check holds to account by default
+#: (``digit_lines=True``), so a numeric table row or a page number is checked too.
+_LETTER_OR_DIGIT = re.compile(r"[^\W_]")
 #: A word or a number, in any script.
 _WORD = re.compile(r"[^\W_]+")
 #: The separator of the labels of a chunk's context (``rag_engine.chunking`` writes it).
@@ -74,10 +78,13 @@ def _norm(line: str) -> str:
     return " " + " ".join(_WORD.findall(_fold(line))) + " "
 
 
-def checked_lines(text: str) -> list[str]:
+def checked_lines(text: str, *, digit_lines: bool = True) -> list[str]:
     """The distinct lines of ``text`` that :func:`missing_lines` checks (stripped, in the order of
-    the text): those with a letter, in any script."""
-    return list(dict.fromkeys(line.strip() for line in text.splitlines() if _LETTER.search(_fold(line))))
+    the text): those with a letter or a digit, in any script; with ``digit_lines=False``, those
+    with a letter only (a line of digits, a page number or a numeric table row, is then not
+    checked). Rules and blank lines are never checked."""
+    test = _LETTER_OR_DIGIT if digit_lines else _LETTER
+    return list(dict.fromkeys(line.strip() for line in text.splitlines() if test.search(_fold(line))))
 
 
 def _count(needle: str, haystack: str) -> int:
@@ -111,7 +118,9 @@ def _starts(piece: str, line: str) -> list[int]:
 
 def _window_covers(line: str, seen: list[tuple[int, str]]) -> int:
     """How many times whole lines of successive chunks run over ``line`` (normalised) in order,
-    one line per chunk, each starting within or right after the words already held."""
+    one line per chunk, each starting within or right after the words already held. The chunks
+    must follow one another (numbers n, n+1, ...): the chunker windows a long line over
+    consecutive chunks, so pieces scattered across the text are not that line."""
     total = len(line.split())
     pieces = [(number, piece) for number, piece in seen if piece.strip() and piece != line and piece in line]
     covers = held = 0
@@ -119,6 +128,8 @@ def _window_covers(line: str, seen: list[tuple[int, str]]) -> int:
     for number, piece in pieces:
         if number <= last:
             continue
+        if held and number != last + 1:  # a gap in the chain: start again from this piece
+            held = 0
         length = len(piece.split())
         ends = [start + length for start in _starts(piece, line) if start <= held < start + length]
         if not ends:
@@ -129,14 +140,15 @@ def _window_covers(line: str, seen: list[tuple[int, str]]) -> int:
     return covers
 
 
-def missing_lines(text: str, chunks: Sequence[Chunk]) -> list[str]:
-    """The distinct lines of ``text`` (:func:`checked_lines`) that ``chunks`` hold fewer times than
-    ``text`` has them, in the order of the text. An empty list means every line is held."""
+def missing_lines(text: str, chunks: Sequence[Chunk], *, digit_lines: bool = True) -> list[str]:
+    """The distinct lines of ``text`` (:func:`checked_lines` with ``digit_lines``) that ``chunks``
+    hold fewer times than ``text`` has them, in the order of the text. An empty list means every
+    line is held."""
     seen = _seen_lines(chunks)
     seen_text = "\n".join(line for _, line in seen)
     source = "\n".join(_norm(line) for line in text.splitlines())
     missing = []
-    for line in checked_lines(text):
+    for line in checked_lines(text, digit_lines=digit_lines):
         needle = _norm(line)
         wanted = _count(needle, source)
         held = _count(needle, seen_text)
