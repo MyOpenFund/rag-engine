@@ -44,7 +44,8 @@ and `search` without `mode` behave as in 0.2.1.
 - **Spool** (`rag_engine.spool`: `write_spool`, `read_spool`, `load_spool`, `SpoolError`, `SPOOL_FORMAT`,
   `SPOOL_REASONS`): the points of one filing in one pickle-free `.npz` with its model, chunking, sparse
   parameters and layout, validated when written and read, and refused at load when it does not fit the
-  target collection or is not what the caller expects.
+  target collection or is not what the caller expects. Loading rewrites the document in place: after
+  the upsert, its points the spool does not hold are deleted (`QdrantStore.delete_other_points`).
 - **Passage gate against a Qdrant collection** (`scripts/filings_eval.py --qdrant-collection NAME
   --doc-id-map FILE`): the filings set scored on an existing collection with the same
   `evaluate_passages` and span rules, `--mode {hybrid,dense,all}`, `--filters {none,cik,cik+year,all}`

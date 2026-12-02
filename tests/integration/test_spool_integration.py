@@ -57,3 +57,48 @@ def test_spool_loads_into_hybrid_collection(tmp_path):
     finally:
         store.client.delete_collection(name)
         store.client.close()
+
+
+def _section_points(doc_id, ids):
+    n = len(ids)
+    return SectionPoints(
+        ids=list(ids),
+        dense=np.eye(n, DIM, dtype=np.float32) + 0.1,
+        sparse=[models.SparseVector(indices=[i + 1], values=[1.0]) for i in range(n)],
+        payloads=[{"doc_id": doc_id, "text": f"chunk {i}", "chunk_number": i} for i in range(n)],
+        coverage={},
+    )
+
+
+def test_reload_of_a_shorter_spool_rewrites_the_document_in_place(tmp_path):
+    """5 chunks, then the same filing re-embedded as 3: 3 points left, the other document intact."""
+    api_key = os.environ.get("RAG_ENGINE_IT_QDRANT_API_KEY", "").strip() or None
+    store = QdrantStore.from_url(QDRANT_URL, api_key)
+    name = f"it-spool-{uuid.uuid4().hex[:10]}"
+    layout = CollectionLayout()
+    spool = {"model": "m", "model_revision": "r", "chunking": "v2"}
+
+    def ids_of(doc_id):
+        selector = models.Filter(
+            must=[models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))]
+        )
+        return sorted(p.id for p in store.client.scroll(name, scroll_filter=selector, limit=50)[0])
+
+    try:
+        store.ensure_collection(name, DIM, layout=layout)
+        store.ensure_payload_indexes(name, [("doc_id", "keyword")])
+        write_spool(tmp_path / "other.npz", _section_points("other", [70, 71]), doc_id="other", **spool)
+        write_spool(tmp_path / "five.npz", _section_points("d", [1, 2, 3, 4, 5]), doc_id="d", **spool)
+        write_spool(tmp_path / "three.npz", _section_points("d", [1, 2, 3]), doc_id="d", **spool)
+        load_spool(tmp_path / "other.npz", store=store, collection=name, layout=layout)
+        assert load_spool(tmp_path / "five.npz", store=store, collection=name, layout=layout) == 5
+        assert ids_of("d") == [1, 2, 3, 4, 5]
+        assert load_spool(tmp_path / "three.npz", store=store, collection=name, layout=layout) == 3
+        assert ids_of("d") == [1, 2, 3]
+        assert ids_of("other") == [70, 71]
+        assert store.count(name) == 5
+        assert load_spool(tmp_path / "three.npz", store=store, collection=name, layout=layout) == 3
+        assert store.count(name) == 5
+    finally:
+        store.client.delete_collection(name)
+        store.client.close()

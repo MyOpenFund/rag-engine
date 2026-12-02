@@ -258,3 +258,11 @@ def test_absence_is_tolerated_only_in_local_mode(store):
                                                               sparse_index_on_disk=True))  # fmt: skip
     with pytest.raises(CollectionMismatchError, match="on_disk_payload"):
         strict.check_collection("hy", DIM, layout=CollectionLayout(quantization=None))
+
+
+@pytest.mark.parametrize(
+    ("doc_id", "keep"), [("", [1]), (None, [1]), ("d", ["1"]), ("d", [True]), ("d", [1.5])]
+)
+def test_delete_other_points_refuses_bad_arguments(store, doc_id, keep):
+    with pytest.raises(ValueError):
+        store.delete_other_points("hy", doc_id, keep)

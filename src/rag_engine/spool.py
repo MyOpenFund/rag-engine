@@ -64,9 +64,12 @@ def _content_problem(
 ) -> str | None:
     """What is wrong with the *values* of a spool, or None; shared by write and read so they agree.
 
-    Checks that every payload belongs to ``doc_id``, that ids are >= 0, that dense and sparse
-    values are finite and that no sparse vector repeats an index (``offsets`` may be empty).
+    Checks that ``doc_id`` is a non-blank string and every payload belongs to it, that ids are
+    >= 0, that dense and sparse values are finite and that no sparse vector repeats an index
+    (``offsets`` may be empty).
     """
+    if not isinstance(doc_id, str) or not doc_id.strip():
+        return f"doc_id must be a non-blank string, got {doc_id!r}"
     wrong = [i for i, p in enumerate(payloads) if not isinstance(p, dict) or p.get("doc_id") != doc_id]
     if wrong:
         return f"payload(s) {wrong[:3]} do not belong to the document {doc_id!r}"
@@ -319,8 +322,15 @@ def load_spool(
     (str, int, float, bool, None, lists, string-keyed dicts). ``CollectionNotFoundError`` and
     ``QdrantAuthError`` of the store propagate. Each point carries
     ``{layout.dense: [...]}`` plus ``{layout.sparse: SparseVector}`` when the spool has sparse
-    vectors; ``batch_size`` is passed to ``store.upsert``. Point ids are deterministic, so loading
-    the same spool twice leaves the collection unchanged.
+    vectors; ``batch_size`` is passed to ``store.upsert``.
+
+    **Re-ingesting rewrites in place.** Point ids are deterministic, so the upsert replaces the
+    document's points; then the points of the spool's ``doc_id`` that the spool does not hold (the
+    tail of an earlier, longer ingestion) are deleted (:meth:`QdrantStore.delete_other_points`), so
+    the collection holds exactly the spool's points for that document. The deletion comes after
+    the upsert: a load interrupted in between leaves the new points plus some old ones, never a
+    document with no point, and loading the spool again finishes it. No other document is
+    touched. Loading the same spool twice leaves the collection unchanged.
     """
     path = Path(path)
     points, meta = read_spool(path)
@@ -350,4 +360,6 @@ def load_spool(
                 vector[sparse_name] = points.sparse[i]
             yield models.PointStruct(id=point_id, vector=vector, payload=points.payloads[i])
 
-    return store.upsert(collection, stream(), batch_size=batch_size)
+    written = store.upsert(collection, stream(), batch_size=batch_size)
+    store.delete_other_points(collection, meta["doc_id"], points.ids)
+    return written

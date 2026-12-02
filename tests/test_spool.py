@@ -218,6 +218,46 @@ def test_reload_is_idempotent(tmp_path, store):
     assert store.client.count("c", exact=True).count == 3
 
 
+def _ids_of(store, collection, doc_id):
+    selector = models.Filter(
+        must=[models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))]
+    )
+    points, _ = store.client.scroll(collection, scroll_filter=selector, limit=100)
+    return sorted(point.id for point in points)
+
+
+def test_reload_of_a_shorter_spool_rewrites_the_document_in_place(tmp_path, store):
+    """A filing re-embedded with fewer chunks loses its old tail; other documents are untouched."""
+    layout = CollectionLayout()
+    store.ensure_collection("c", DIM, layout=layout)
+    other = _points(2)
+    other.ids = [900, 901]
+    other.payloads = [{**payload, "doc_id": "d2"} for payload in other.payloads]
+    _write(tmp_path / "other.npz", other, doc_id="d2")
+    load_spool(tmp_path / "other.npz", store=store, collection="c", layout=layout)
+    _write(tmp_path / "five.npz", _points(5))
+    assert load_spool(tmp_path / "five.npz", store=store, collection="c", layout=layout) == 5
+    assert _ids_of(store, "c", "d1") == [100, 101, 102, 103, 104]
+    _write(tmp_path / "three.npz", _points(3))
+    assert load_spool(tmp_path / "three.npz", store=store, collection="c", layout=layout) == 3
+    assert _ids_of(store, "c", "d1") == [100, 101, 102]
+    assert _ids_of(store, "c", "d2") == [900, 901]
+    assert store.client.count("c", exact=True).count == 5
+
+
+def test_reload_of_a_zero_chunk_spool_leaves_no_point_of_the_document(tmp_path, store):
+    layout = CollectionLayout()
+    store.ensure_collection("c", DIM, layout=layout)
+    _write(tmp_path / "three.npz", _points(3))
+    load_spool(tmp_path / "three.npz", store=store, collection="c", layout=layout)
+    empty = SectionPoints(
+        ids=[], dense=np.zeros((0, DIM), dtype=np.float32), sparse=[], payloads=[], coverage={}
+    )
+    write_spool(tmp_path / "zero.npz", empty, **KW, dim=DIM)
+    assert load_spool(tmp_path / "zero.npz", store=store, collection="c", layout=layout) == 0
+    assert _ids_of(store, "c", "d1") == []
+
+
 def test_dense_only_spool_into_dense_only_layout(tmp_path, store):
     path = tmp_path / "do.npz"
     layout = CollectionLayout(sparse=None)
@@ -387,3 +427,19 @@ def test_sparse_values_are_float32_after_roundtrip(tmp_path):
     _write(tmp_path / "f.npz", points)
     back, _ = read_spool(tmp_path / "f.npz")
     assert back.sparse[0].values == [float(np.float32(x))] != [x]
+
+
+@pytest.mark.parametrize("doc_id", [None, "", 7])
+def test_a_spool_without_a_document_id_is_refused(tmp_path, doc_id):
+    """load_spool deletes the stale points of the spool's doc_id: it must name a document."""
+    empty = SectionPoints(
+        ids=[], dense=np.zeros((0, DIM), dtype=np.float32), sparse=[], payloads=[], coverage={}
+    )
+    with pytest.raises(ValueError, match="doc_id"):
+        write_spool(tmp_path / "w.npz", empty, **{**KW, "doc_id": doc_id}, dim=DIM)
+    path = tmp_path / "r.npz"
+    write_spool(path, empty, **KW, dim=DIM)
+    _rewrite(path, meta=_meta_bytes(path, doc_id=doc_id))
+    with pytest.raises(SpoolError) as info:
+        read_spool(path)
+    assert info.value.reason == "inconsistent"

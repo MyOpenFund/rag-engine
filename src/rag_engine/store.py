@@ -1100,6 +1100,47 @@ class QdrantStore:
             raise
         return points
 
+    def delete_other_points(self, collection: str, doc_id: str, keep: Iterable[int]) -> int:
+        """Delete the points of document ``doc_id`` whose id is not in ``keep``; returns how many.
+
+        Re-ingesting a document rewrites it in place: its points are upserted under deterministic
+        ids, then this call removes what an earlier ingestion left beyond them (a filing re-embedded
+        with fewer chunks). Only points whose payload field ``doc_id`` is exactly ``doc_id`` are
+        considered: no other document is ever touched. An empty ``keep`` deletes every point of
+        the document.
+
+        Two requests, both through a filter on ``doc_id`` (fast with its payload index): an exact
+        count, then, when there is something to delete, the deletion, which waits until Qdrant has
+        applied it (``wait=True``). ``doc_id`` must be a non-empty string and ``keep`` integers,
+        else ``ValueError`` before anything is sent. HTTP 401 or 403 is a :class:`QdrantAuthError`;
+        a collection in strict mode without an index on ``doc_id`` is a :class:`MissingIndexError`;
+        any other error is raised as the client raised it.
+        """
+        if not isinstance(doc_id, str) or not doc_id:
+            raise ValueError(f"doc_id must be a non-empty string, got {doc_id!r}")
+        kept = list(keep)
+        if any(isinstance(point, bool) or not isinstance(point, int) for point in kept):
+            raise ValueError(f"keep must hold integer point ids (document {doc_id!r})")
+        selector = models.Filter(
+            must=[models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))],
+            must_not=[models.HasIdCondition(has_id=kept)] if kept else None,
+        )
+        try:
+            found = int(
+                self._client.count(collection_name=collection, count_filter=selector, exact=True).count
+            )
+            if found:
+                self._client.delete(
+                    collection_name=collection,
+                    points_selector=models.FilterSelector(filter=selector),
+                    wait=True,
+                )
+        except Exception as exc:
+            _raise_auth(exc)
+            _raise_missing_index(exc, collection)
+            raise
+        return found
+
     def count(self, collection: str) -> int:
         """Exact number of points in ``collection``."""
         try:
