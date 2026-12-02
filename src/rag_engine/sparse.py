@@ -217,9 +217,18 @@ class FastembedBm25:
         Weight of the length of the passage, from 0 (ignored) to 1 (full normalisation); 0.75.
     ``avg_len``
         Average number of terms of a passage in the corpus, above 0; 256.0 is fastembed's
-        default. The server computes the IDF but not this length: a corpus of much shorter or
-        longer chunks should say so here. It changes the vectors of the passages, so it must
-        be the same for a whole collection.
+        default. It counts **stemmed non-stopword words**, not model (e5) tokens: check the mean
+        of the corpus in those words before changing it. The server computes the IDF but not this
+        length: a corpus of much shorter or longer chunks should say so here. It changes the
+        vectors of the passages, so it must be the same for a whole collection.
+
+    ``token_max_length``
+        Words longer than this many characters are dropped, at least 1; 40 (fastembed's default).
+
+    **``language``, ``k``, ``b``, ``avg_len`` and ``token_max_length`` belong to the collection**:
+    passages and queries must use the same values. :attr:`parameters` lists them with the model
+    and its revision, so that they can be recorded with a collection and compared later;
+    :meth:`from_settings` reads them from the ``sparse_*`` settings.
 
     A passage vector is one weight per distinct term, a query vector gives each distinct term
     the weight 1.0; both list their indices in ascending order. A text without any term (empty,
@@ -237,6 +246,7 @@ class FastembedBm25:
         k: float = 1.2,
         b: float = 0.75,
         avg_len: float = 256.0,
+        token_max_length: int = 40,
     ) -> None:
         known = SPARSE_MODELS.get(model)
         if known is None:
@@ -260,6 +270,10 @@ class FastembedBm25:
             raise ValueError(f"FastembedBm25: b must be a number from 0 to 1, got {b!r}")
         if not (isinstance(avg_len, (int, float)) and avg_len > 0):
             raise ValueError(f"FastembedBm25: avg_len must be a number above 0, got {avg_len!r}")
+        if type(token_max_length) is not int or token_max_length < 1:
+            raise ValueError(
+                f"FastembedBm25: token_max_length must be an integer of at least 1, got {token_max_length!r}"
+            )
         _keep_the_runtime_quiet()  # fastembed imports the ONNX runtime
         try:
             from fastembed import SparseTextEmbedding
@@ -269,6 +283,7 @@ class FastembedBm25:
         self.revision = known.revision
         self.language = language
         self.k, self.b, self.avg_len = float(k), float(b), float(avg_len)
+        self.token_max_length = token_max_length
         cache = _onnx_cache_dir(cache_dir)
         directory = _pinned_model_dir(model, known, cache)  # type: ignore[arg-type]
         _verify(model, known, directory)
@@ -288,20 +303,49 @@ class FastembedBm25:
             k=self.k,
             b=self.b,
             avg_len=self.avg_len,
+            token_max_length=self.token_max_length,
         )
 
     @classmethod
     def from_settings(cls, settings: Settings, **options: Any) -> FastembedBm25:
         """Build the encoder of ``settings.sparse_model`` at ``settings.sparse_model_revision``.
 
-        The files are cached in ``settings.model_cache``. ``options`` (``language``, ``k``, ``b``,
-        ``avg_len``) are passed on.
+        The files are cached in ``settings.model_cache``; ``language``, ``k``, ``b``, ``avg_len`` and
+        ``token_max_length`` come from the ``sparse_*`` settings. ``options`` (those names and
+        ``cache_dir``) given explicitly win.
         """
         options.setdefault("cache_dir", settings.model_cache)
+        options.setdefault("language", settings.sparse_language)
+        options.setdefault("k", settings.sparse_k)
+        options.setdefault("b", settings.sparse_b)
+        options.setdefault("avg_len", settings.sparse_avg_len)
+        options.setdefault("token_max_length", settings.sparse_token_max_length)
         return cls(model=settings.sparse_model, revision=settings.sparse_model_revision, **options)
 
+    @property
+    def parameters(self) -> dict[str, Any]:
+        """What the vectors depend on: model, revision, language, ``k``, ``b``, ``avg_len``, token length.
+
+        A new dict at every call, to record with a collection and compare at ingest and search time.
+        """
+        return {
+            "model": self.model_name,
+            "revision": self.revision,
+            "language": self.language,
+            "k": self.k,
+            "b": self.b,
+            "avg_len": self.avg_len,
+            "token_max_length": self.token_max_length,
+        }
+
     def encode_passages(self, texts: Sequence[str]) -> list[models.SparseVector]:
-        """One vector per passage, in order: the saturated term frequency of each distinct term."""
+        """One vector per passage, in order: the saturated term frequency of each distinct term.
+
+        ``texts`` is a sequence of strings; a bare ``str`` raises ``TypeError`` (it would be read
+        character by character).
+        """
+        if isinstance(texts, str):
+            raise TypeError("encode_passages takes a sequence of texts, not a single str: use encode_query")
         if not texts:
             return []
         return [_vector(e) for e in self._model.passage_embed(list(texts))]

@@ -35,6 +35,11 @@ DEFAULTS = {
     "date_filter_retry": 30.0,
     "sparse_model": "Qdrant/bm25",
     "sparse_model_revision": "22b8d2af71a76161e18dd432d2cee0eefa66e412",
+    "sparse_language": "english",
+    "sparse_k": 1.2,
+    "sparse_b": 0.75,
+    "sparse_avg_len": 256.0,
+    "sparse_token_max_length": 40,
 }
 
 # Every variable where a blank value means "use the default".
@@ -59,6 +64,11 @@ BLANK_FALLS_BACK = [
     "RAG_ENGINE_DATE_FILTER_RETRY",
     "RAG_ENGINE_SPARSE_MODEL",
     "RAG_ENGINE_SPARSE_MODEL_REVISION",
+    "RAG_ENGINE_SPARSE_LANGUAGE",
+    "RAG_ENGINE_SPARSE_K",
+    "RAG_ENGINE_SPARSE_B",
+    "RAG_ENGINE_SPARSE_AVG_LEN",
+    "RAG_ENGINE_SPARSE_TOKEN_MAX_LENGTH",
 ]
 
 
@@ -104,6 +114,11 @@ def test_all_values_read_from_the_mapping():
         "RAG_ENGINE_DATE_FILTER_RETRY": "5",
         "RAG_ENGINE_SPARSE_MODEL": " other/bm25 ",
         "RAG_ENGINE_SPARSE_MODEL_REVISION": " " + "ab" * 20 + " ",
+        "RAG_ENGINE_SPARSE_LANGUAGE": " French ",
+        "RAG_ENGINE_SPARSE_K": "1.5",
+        "RAG_ENGINE_SPARSE_B": " 0.5 ",
+        "RAG_ENGINE_SPARSE_AVG_LEN": "180",
+        "RAG_ENGINE_SPARSE_TOKEN_MAX_LENGTH": "30",
     }
     assert dataclasses.asdict(Settings.from_env(env)) == {
         "qdrant_host": "qdrant.internal",
@@ -128,6 +143,11 @@ def test_all_values_read_from_the_mapping():
         "date_filter_retry": 5.0,
         "sparse_model": "other/bm25",
         "sparse_model_revision": "ab" * 20,
+        "sparse_language": "french",
+        "sparse_k": 1.5,
+        "sparse_b": 0.5,
+        "sparse_avg_len": 180.0,
+        "sparse_token_max_length": 30,
     }
 
 
@@ -884,3 +904,48 @@ def test_the_sparse_model_must_be_a_non_empty_string():
             Settings(sparse_model=value)
         with pytest.raises(ConfigError, match="RAG_ENGINE_SPARSE_MODEL_REVISION=.*must be a string"):
             Settings(sparse_model_revision=value)
+
+
+@pytest.mark.parametrize(
+    "name, raw",
+    [
+        ("RAG_ENGINE_SPARSE_K", "0"),
+        ("RAG_ENGINE_SPARSE_K", "-1"),
+        ("RAG_ENGINE_SPARSE_K", "nan"),
+        ("RAG_ENGINE_SPARSE_B", "1.1"),
+        ("RAG_ENGINE_SPARSE_B", "-0.1"),
+        ("RAG_ENGINE_SPARSE_B", "inf"),
+        ("RAG_ENGINE_SPARSE_AVG_LEN", "0"),
+        ("RAG_ENGINE_SPARSE_AVG_LEN", "inf"),
+        ("RAG_ENGINE_SPARSE_TOKEN_MAX_LENGTH", "0"),
+    ],
+)
+def test_sparse_parameters_out_of_range_are_refused(name, raw):
+    with pytest.raises(ConfigError, match=f"{name}="):
+        Settings.from_env({name: raw})
+
+
+@pytest.mark.parametrize(
+    "name", ["RAG_ENGINE_SPARSE_K", "RAG_ENGINE_SPARSE_B", "RAG_ENGINE_SPARSE_AVG_LEN"]
+)
+def test_sparse_numbers_that_are_not_numbers_are_refused(name):
+    with pytest.raises(ConfigError, match=f"{name}=.*not a number"):
+        Settings.from_env({name: "much"})
+
+
+def test_sparse_token_max_length_must_be_an_integer():
+    with pytest.raises(ConfigError, match="RAG_ENGINE_SPARSE_TOKEN_MAX_LENGTH=.*not an integer"):
+        Settings.from_env({"RAG_ENGINE_SPARSE_TOKEN_MAX_LENGTH": "4.5"})
+    for value in (True, 4.0, "40"):
+        with pytest.raises(ConfigError, match="RAG_ENGINE_SPARSE_TOKEN_MAX_LENGTH=.*must be an integer"):
+            Settings(sparse_token_max_length=value)
+
+
+def test_direct_sparse_numbers_refuse_bool_and_text_and_empty_language():
+    for name in ("sparse_k", "sparse_b", "sparse_avg_len"):
+        for value in (True, "1.0"):
+            with pytest.raises(ConfigError, match="must be a number"):
+                Settings(**{name: value})
+    with pytest.raises(ConfigError, match="RAG_ENGINE_SPARSE_LANGUAGE=.*must not be empty"):
+        Settings(sparse_language=" ")
+    assert Settings(sparse_k=2, sparse_b=1, sparse_avg_len=100).sparse_k == 2

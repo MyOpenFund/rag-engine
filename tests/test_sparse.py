@@ -101,6 +101,62 @@ def test_passage_values_are_term_frequencies_and_query_values_are_binary(pinned)
     assert bm25.encode_query("capex capex revenue").values == [1.0, 1.0]
 
 
+def test_b_changes_the_weights_of_a_passage_longer_than_the_average(pinned):
+    text = "capex " + " ".join(f"word{i}" for i in range(20))
+    flat = encoder(b=0.0, avg_len=5.0).encode_passages([text])[0]
+    normalised = encoder(b=1.0, avg_len=5.0).encode_passages([text])[0]
+    assert flat.indices == normalised.indices and flat.values != normalised.values
+
+
+def test_a_bare_string_is_not_a_list_of_passages(pinned):
+    with pytest.raises(TypeError, match="encode_query"):
+        encoder().encode_passages("capex")
+
+
+def test_parameters_list_what_the_vectors_depend_on(pinned):
+    bm25 = encoder(language="french", k=1.5, b=0.5, avg_len=180.0, token_max_length=30)
+    assert bm25.parameters == {
+        "model": "Qdrant/bm25",
+        "revision": REVISION,
+        "language": "french",
+        "k": 1.5,
+        "b": 0.5,
+        "avg_len": 180.0,
+        "token_max_length": 30,
+    }
+    bm25.parameters["k"] = 99.0
+    assert bm25.parameters["k"] == 1.5
+
+
+def test_token_max_length_drops_longer_words_and_is_validated(pinned):
+    assert encoder(token_max_length=5).encode_query("capex revenues") == encoder().encode_query("capex")
+    for value in (0, 2.5, True):
+        with pytest.raises(ValueError, match="token_max_length"):
+            encoder(token_max_length=value)
+
+
+def test_from_settings_reads_the_sparse_parameters_and_explicit_options_win(pinned):
+    settings = Settings(
+        sparse_model_revision=REVISION,
+        sparse_language="french",
+        sparse_k=1.5,
+        sparse_b=0.5,
+        sparse_avg_len=180.0,
+        sparse_token_max_length=30,
+    )
+    assert FastembedBm25.from_settings(settings).parameters == {
+        "model": "Qdrant/bm25",
+        "revision": REVISION,
+        "language": "french",
+        "k": 1.5,
+        "b": 0.5,
+        "avg_len": 180.0,
+        "token_max_length": 30,
+    }
+    explicit = FastembedBm25.from_settings(settings, language="english", avg_len=100.0).parameters
+    assert (explicit["language"], explicit["avg_len"], explicit["k"]) == ("english", 100.0, 1.5)
+
+
 def test_bm25_parameters_are_arguments(pinned):
     default = encoder().encode_passages(["capex"])[0].values
     saturated = encoder(k=3.0).encode_passages(["capex"])[0].values
@@ -224,6 +280,7 @@ def test_real_model_is_deterministic():
     """The real, pinned files: downloaded once, verified, and the encoding is reproducible."""
     settings = Settings.from_env(os.environ)
     first = FastembedBm25.from_settings(settings)
+    assert first.parameters["k"] == 1.2 and first.parameters["avg_len"] == 256.0  # defaults, golden below
     second = FastembedBm25.from_settings(settings)
     text = "Capital expenditures, or capex, were $12.5 billion; the company raised its capex outlook."
     passage = first.encode_passages([text])[0]
@@ -235,3 +292,10 @@ def test_real_model_is_deterministic():
     assert first.encode_query("Filings").indices == first.encode_query("filing").indices
     assert first.encode_query("the of and") == models.SparseVector(indices=[], values=[])
     assert first.encode_passages([""])[0] == models.SparseVector(indices=[], values=[])
+    # Golden values at the default k, b and avg_len: a drift of fastembed, mmh3 or Snowball changes them.
+    assert first.encode_query("capex") == models.SparseVector(indices=[2105657781], values=[1.0])
+    golden = first.encode_passages(["capex"])[0]
+    assert golden.indices == [2105657781]
+    assert golden.values == pytest.approx([1.6877434821696136], rel=1e-9)
+    several = first.encode_passages(["capex capex revenue growth"])[0]
+    assert several.indices == [302067699, 1053731502, 2105657781]
