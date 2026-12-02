@@ -22,7 +22,12 @@ BACKENDS = ("torch", "onnx")
 DATE_FILTER_MODES = ("auto", "interval", "legacy")
 NO_PREFIX = "none"
 
+#: Revision of ``Qdrant/bm25`` the engine pins (``Settings.sparse_model_revision``); the SHA-256 of its
+#: files are in ``rag_engine.sparse.SPARSE_MODELS``, and a test keeps the two in step.
+_SPARSE_MODEL_REVISION = "22b8d2af71a76161e18dd432d2cee0eefa66e412"
+
 _ECHO_LIMIT = 80
+_HEX = frozenset("0123456789abcdef")
 
 _TRUE = frozenset({"1", "true", "yes", "on"})
 _FALSE = frozenset({"", "0", "false", "no", "off"})
@@ -218,6 +223,15 @@ class Settings:
         runtime does not see the CPU limit of a container: there, set this to the limit (2 for
         ``--cpus=2``), or inference is slowed down by more threads than CPUs. The ``torch``
         backend does not read it.
+    ``sparse_model`` — ``RAG_ENGINE_SPARSE_MODEL``, default ``"Qdrant/bm25"``
+        Name of the sparse (BM25) model that fills the ``bm25`` vector of a hybrid collection
+        (:class:`rag_engine.sparse.FastembedBm25`). Only a model of ``rag_engine.sparse.SPARSE_MODELS``
+        can be loaded: its files are pinned and hash-verified. Not empty.
+    ``sparse_model_revision`` — ``RAG_ENGINE_SPARSE_MODEL_REVISION``, default the pinned revision
+        Commit of the Hugging Face repository of ``sparse_model`` the files are taken from: 40
+        lower-case hexadecimal digits. It must be the revision of the entry of
+        ``rag_engine.sparse.SPARSE_MODELS``: the encoder refuses another one, since the table
+        holds the hashes of that revision only. The files are fetched into ``model_cache``.
     ``parity_min`` — ``RAG_ENGINE_PARITY_MIN``, default ``0.999``
         Smallest cosine accepted between the vectors the ``torch`` and ``onnx`` backends give
         for the same text, above 0 and at most 1. The engine itself never reads it: it is the
@@ -300,6 +314,8 @@ class Settings:
     date_filter_mode: str = "auto"
     date_filter_refresh: float = 300.0
     date_filter_retry: float = 30.0
+    sparse_model: str = "Qdrant/bm25"
+    sparse_model_revision: str = _SPARSE_MODEL_REVISION
 
     def __post_init__(self) -> None:
         self._check_types()
@@ -315,11 +331,20 @@ class Settings:
                 raise ConfigError(f"{name}={_show(value)} must be at least 1")
         if self.onnx_threads is not None and self.onnx_threads < 1:
             raise ConfigError(f"RAG_ENGINE_ONNX_THREADS={_show(self.onnx_threads)} must be at least 1")
-        for name, value in (("QDRANT_HOST", self.qdrant_host), ("RAG_ENGINE_MODEL", self.model_name)):
+        for name, value in (
+            ("QDRANT_HOST", self.qdrant_host),
+            ("RAG_ENGINE_MODEL", self.model_name),
+            ("RAG_ENGINE_SPARSE_MODEL", self.sparse_model),
+        ):
             if not value.strip():
                 raise ConfigError(f"{name}={_show(value)} must not be empty")
         if self.backend not in BACKENDS:
             raise ConfigError(f"RAG_ENGINE_BACKEND={_show(self.backend)} is not one of {', '.join(BACKENDS)}")
+        if len(self.sparse_model_revision) != 40 or set(self.sparse_model_revision) - _HEX:
+            raise ConfigError(
+                f"RAG_ENGINE_SPARSE_MODEL_REVISION={_show(self.sparse_model_revision)} is not a commit "
+                "(40 lower-case hexadecimal digits)"
+            )
         if not valid_ocr_languages(self.ocr_languages):
             raise ConfigError(
                 f"RAG_ENGINE_OCR_LANGUAGES={_show(self.ocr_languages)} is not a list of Tesseract "
@@ -366,6 +391,8 @@ class Settings:
             ("RAG_ENGINE_BACKEND", self.backend),
             ("RAG_ENGINE_OCR_LANGUAGES", self.ocr_languages),
             ("RAG_ENGINE_DATE_FILTER_MODE", self.date_filter_mode),
+            ("RAG_ENGINE_SPARSE_MODEL", self.sparse_model),
+            ("RAG_ENGINE_SPARSE_MODEL_REVISION", self.sparse_model_revision),
         ):
             if not isinstance(value, str):
                 raise ConfigError(f"{name}={_show(value)} must be a string, not {type(value).__name__}")
@@ -464,4 +491,6 @@ class Settings:
             date_filter_mode=_date_filter_mode(env, "RAG_ENGINE_DATE_FILTER_MODE", cls.date_filter_mode),
             date_filter_refresh=_float(env, "RAG_ENGINE_DATE_FILTER_REFRESH", cls.date_filter_refresh),
             date_filter_retry=_float(env, "RAG_ENGINE_DATE_FILTER_RETRY", cls.date_filter_retry),
+            sparse_model=_text(env, "RAG_ENGINE_SPARSE_MODEL") or cls.sparse_model,
+            sparse_model_revision=_text(env, "RAG_ENGINE_SPARSE_MODEL_REVISION") or cls.sparse_model_revision,
         )

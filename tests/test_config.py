@@ -33,6 +33,8 @@ DEFAULTS = {
     "date_filter_mode": "auto",
     "date_filter_refresh": 300.0,
     "date_filter_retry": 30.0,
+    "sparse_model": "Qdrant/bm25",
+    "sparse_model_revision": "22b8d2af71a76161e18dd432d2cee0eefa66e412",
 }
 
 # Every variable where a blank value means "use the default".
@@ -55,6 +57,8 @@ BLANK_FALLS_BACK = [
     "RAG_ENGINE_DATE_FILTER_MODE",
     "RAG_ENGINE_DATE_FILTER_REFRESH",
     "RAG_ENGINE_DATE_FILTER_RETRY",
+    "RAG_ENGINE_SPARSE_MODEL",
+    "RAG_ENGINE_SPARSE_MODEL_REVISION",
 ]
 
 
@@ -98,6 +102,8 @@ def test_all_values_read_from_the_mapping():
         "RAG_ENGINE_DATE_FILTER_MODE": " Interval ",
         "RAG_ENGINE_DATE_FILTER_REFRESH": " 30 ",
         "RAG_ENGINE_DATE_FILTER_RETRY": "5",
+        "RAG_ENGINE_SPARSE_MODEL": " other/bm25 ",
+        "RAG_ENGINE_SPARSE_MODEL_REVISION": " " + "ab" * 20 + " ",
     }
     assert dataclasses.asdict(Settings.from_env(env)) == {
         "qdrant_host": "qdrant.internal",
@@ -120,6 +126,8 @@ def test_all_values_read_from_the_mapping():
         "date_filter_mode": "interval",
         "date_filter_refresh": 30.0,
         "date_filter_retry": 5.0,
+        "sparse_model": "other/bm25",
+        "sparse_model_revision": "ab" * 20,
     }
 
 
@@ -851,3 +859,28 @@ def test_date_filter_retry_defaults_to_thirty_seconds_and_follows_the_rules_of_t
     for value in ("30", None, [30]):
         with pytest.raises(ConfigError, match="RAG_ENGINE_DATE_FILTER_RETRY=.*must be a number"):
             Settings(date_filter_retry=value)
+
+
+def test_the_default_sparse_revision_is_the_one_the_sparse_table_pins():
+    from rag_engine.sparse import SPARSE_MODELS
+
+    settings = Settings()
+    assert SPARSE_MODELS[settings.sparse_model].revision == settings.sparse_model_revision
+
+
+@pytest.mark.parametrize("raw", ["main", "AB" * 20, "ab" * 19, "ab" * 21, "g" * 40])
+def test_a_sparse_revision_that_is_not_a_commit_is_refused(raw):
+    with pytest.raises(ConfigError, match="RAG_ENGINE_SPARSE_MODEL_REVISION=.*40 lower-case hexadecimal"):
+        Settings.from_env({"RAG_ENGINE_SPARSE_MODEL_REVISION": raw})
+    with pytest.raises(ConfigError, match="RAG_ENGINE_SPARSE_MODEL_REVISION="):
+        Settings(sparse_model_revision=raw)
+
+
+def test_the_sparse_model_must_be_a_non_empty_string():
+    with pytest.raises(ConfigError, match="RAG_ENGINE_SPARSE_MODEL=.*must not be empty"):
+        Settings(sparse_model="  ")
+    for value in (None, 3):
+        with pytest.raises(ConfigError, match="RAG_ENGINE_SPARSE_MODEL=.*must be a string"):
+            Settings(sparse_model=value)
+        with pytest.raises(ConfigError, match="RAG_ENGINE_SPARSE_MODEL_REVISION=.*must be a string"):
+            Settings(sparse_model_revision=value)

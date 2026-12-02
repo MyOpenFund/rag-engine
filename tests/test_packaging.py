@@ -30,6 +30,7 @@ ENGINE_MODULES = [
     "rag_engine.schema",
     "rag_engine.store",
     "rag_engine.embedding",
+    "rag_engine.sparse",
     "rag_engine.chunking",
     "rag_engine.ingest",
     "rag_engine.search",
@@ -244,6 +245,12 @@ PUBLIC_NAMES = {
         "cosine_parity",
         "detect_device",
         "make_embedder",
+    },
+    "rag_engine.sparse": {
+        "SPARSE_MODELS",
+        "FastembedBm25",
+        "SparseEncoder",
+        "SparseModel",
     },
     "rag_engine.chunking": {
         "ENABLE_OCR_ENV",
