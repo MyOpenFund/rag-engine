@@ -213,9 +213,12 @@ PUBLIC_NAMES = {
     },
     "rag_engine.store": {
         "AUTH_STATUSES",
+        "COMPANY_INDEXES",
         "DEFAULT_TIMEOUT",
         "DEFAULT_URL_PORT",
         "DISTANCE",
+        "SINGLE",
+        "CollectionLayout",
         "CollectionMismatchError",
         "CollectionNotFoundError",
         "DateFieldsError",
