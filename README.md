@@ -78,6 +78,7 @@ The package root exposes only `__version__`. Everything else is imported from it
 | `rag_engine.chunking` | `chunk_file`, `chunk_markdown`, `load_tokenizer`, `Chunk`, `ChunkingOptions`, `UnsupportedFormatError`, `ocr_available`, `check_ocr_languages`, `SUPPORTED_EXTENSIONS`, `OCR_MODES` |
 | `rag_engine.ingest` | `ingest_document`, `IngestResult` |
 | `rag_engine.sections` | `section_points`, `Section`, `SectionPoints`, `SECTION_KINDS` |
+| `rag_engine.spool` | `write_spool`, `read_spool`, `load_spool`, `SpoolError`, `SPOOL_FORMAT`, `SPOOL_REASONS` |
 | `rag_engine.search` | `search`, `SearchFilters`, `Hit`, `SearchError`, `is_searchable`, `QUERY_NORMALIZATION`, `DATE_FILTER_MODES` |
 | `rag_engine.local` | `LocalIndex`, `hybrid_search`, `fts_query`, `collection_name`, `DEFAULT_CANDIDATES`, `DEFAULT_RRF_K`, `DEFAULT_MAX_TERMS`, `DATE_FILTER_MODE`, `LOCAL_KEYS` |
 | `rag_engine.select` | `select_diverse`, `DEFAULT_THRESHOLD`, `ROLES` |
