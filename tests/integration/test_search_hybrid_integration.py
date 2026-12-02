@@ -68,6 +68,12 @@ def test_hybrid_ranks_lexical_match_above_dense_miss(store_and_name):
         (3, "beta alpha", "unrelated two", "A"),  # neither
         (4, "capex rose", "the question", "B"),  # both
     ]
+    # No ties at the top of either list, or RRF order would follow the server's tie order:
+    # point 4 holds "capex" with weight 2, so it is first in BM25, ahead of point 2.
+    sparse = {pid: encoder.encode_passages([text])[0] for pid, text, _, _ in rows}
+    sparse[4] = models.SparseVector(
+        indices=sparse[4].indices, values=[2.0 if i == WORDS["capex"] else 1.0 for i in sparse[4].indices]
+    )
     store.upsert(
         name,
         [
@@ -75,7 +81,7 @@ def test_hybrid_ranks_lexical_match_above_dense_miss(store_and_name):
                 id=pid,
                 vector={
                     "dense": embedder.encode_passage([dense])[0].tolist(),
-                    "bm25": encoder.encode_passages([text])[0],
+                    "bm25": sparse[pid],
                 },
                 payload={"text": text, "doc_id": f"d{pid}", "source_code": code},
             )
