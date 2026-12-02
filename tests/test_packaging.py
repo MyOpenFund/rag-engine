@@ -33,6 +33,7 @@ ENGINE_MODULES = [
     "rag_engine.sparse",
     "rag_engine.chunking",
     "rag_engine.ingest",
+    "rag_engine.sections",
     "rag_engine.search",
     "rag_engine.local",
     "rag_engine.select",
@@ -190,6 +191,7 @@ PUBLIC_NAMES = {
     "rag_engine": {"__version__"},
     "rag_engine.errors": {"RagEngineError"},
     "rag_engine.coverage": {"CoverageError", "missing_lines"},
+    "rag_engine.sections": {"Section", "SectionPoints", "section_points"},
     "rag_engine.config": {
         "BACKENDS",
         "DATE_FILTER_MODES",

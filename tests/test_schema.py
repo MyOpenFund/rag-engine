@@ -122,8 +122,10 @@ def test_reserved_keys():
         "text",
         "page",
         "context",
+        "section",
+        "section_kind",
     }
-    assert len(RESERVED_KEYS) == 7
+    assert len(RESERVED_KEYS) == 9
 
 
 def test_build_payload_matches_orchestrator_payload_with_page():

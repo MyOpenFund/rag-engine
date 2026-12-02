@@ -77,6 +77,7 @@ The package root exposes only `__version__`. Everything else is imported from it
 | `rag_engine.sparse` | `SparseEncoder`, `FastembedBm25`, `SparseModel`, `SPARSE_MODELS` |
 | `rag_engine.chunking` | `chunk_file`, `chunk_markdown`, `load_tokenizer`, `Chunk`, `ChunkingOptions`, `UnsupportedFormatError`, `ocr_available`, `check_ocr_languages`, `SUPPORTED_EXTENSIONS`, `OCR_MODES` |
 | `rag_engine.ingest` | `ingest_document`, `IngestResult` |
+| `rag_engine.sections` | `section_points`, `Section`, `SectionPoints` |
 | `rag_engine.search` | `search`, `SearchFilters`, `Hit`, `SearchError`, `is_searchable`, `QUERY_NORMALIZATION`, `DATE_FILTER_MODES` |
 | `rag_engine.local` | `LocalIndex`, `hybrid_search`, `fts_query`, `collection_name`, `DEFAULT_CANDIDATES`, `DEFAULT_RRF_K`, `DEFAULT_MAX_TERMS`, `DATE_FILTER_MODE`, `LOCAL_KEYS` |
 | `rag_engine.select` | `select_diverse`, `DEFAULT_THRESHOLD`, `ROLES` |
@@ -94,7 +95,7 @@ The package root exposes only `__version__`. Everything else is imported from it
 | `QdrantAuthError` | `rag_engine.store` | Qdrant refuses the API key (HTTP 401 or 403) |
 | `CollectionMismatchError` | `rag_engine.store` | a collection is not one unnamed cosine vector of the expected dimension, or a payload field is indexed with another kind of index |
 | `CollectionNotFoundError` | `rag_engine.store` | `check_collection` is asked about a collection that does not exist |
-| `ReservedKeyError` (also a `ValueError`) | `rag_engine.store` | `set_payload` is asked to set a payload key the engine owns (`doc_id`, `filename`, `chunk_number`, `ingestion_date`, `text`, `page`) |
+| `ReservedKeyError` (also a `ValueError`) | `rag_engine.store` | `set_payload` is asked to set a payload key the engine owns (`doc_id`, `filename`, `chunk_number`, `ingestion_date`, `text`, `page`, `context`, `section`, `section_kind`) |
 | `DateFieldsError` (also a `ValueError`) | `rag_engine.store` | `set_payload` is given one of `date`, `date_precision`, `date_start`, `date_end` without the others, or an interval that is not the one of the date: build them with `date_fields` |
 | `MissingIndexError` | `rag_engine.store` | a collection in strict mode refuses a filter on a payload field that has no index (HTTP 400): create the indexes with `ensure_payload_indexes` |
 | `IndexLocked` | `rag_engine.store` | `QdrantStore.local` (or `LocalIndex`) opens a folder another process or client already holds open |

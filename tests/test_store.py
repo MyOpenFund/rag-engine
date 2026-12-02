@@ -1806,6 +1806,8 @@ def test_set_payload_names_every_reserved_key_and_accepts_the_derived_and_date_k
         "text",
         "page",
         "context",
+        "section",
+        "section_kind",
     )
     client = PayloadClient()
     store = QdrantStore(client=client)

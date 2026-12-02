@@ -1,0 +1,223 @@
+"""The points of one filing, section by section, behind the coverage gate.
+
+A 10-K comes from company-corpus as a Markdown file and a sidecar listing its sections: an Item,
+an exhibit or anything else (``kind`` is ``"item"``, ``"exhibit"`` or ``"other"``), each a span
+``[start, end)`` of code-point offsets into the Markdown. The sections tile the whole Markdown,
+with no gap and no overlap; :func:`section_points` checks it, since the producer is another
+repository.
+
+Each kept section is chunked alone (``chunk_markdown`` with the filing's title), so that no chunk
+straddles two sections and every chunk knows its section. Then **the coverage gate**: every line of
+a section must be held by one of its chunks (:func:`rag_engine.coverage.missing_lines`). A section
+that loses more than ``max_missing_lines`` lines refuses the whole filing with a
+:class:`~rag_engine.coverage.CoverageError`, before anything is embedded, so nothing of a filing
+the chunker damaged is ever written.
+"""
+
+from __future__ import annotations
+
+import datetime
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+from qdrant_client import models
+
+from .chunking import Chunk, ChunkingOptions, chunk_markdown
+from .coverage import CoverageError, _lines, missing_lines
+from .embedding import Embedder
+from .schema import build_payload, page_for_id, point_id
+from .sparse import SparseEncoder
+
+if TYPE_CHECKING:
+    from chunknorris.chunkers.markdown_chunker import SupportsEncode
+
+__all__ = ["Section", "SectionPoints", "section_points"]
+
+
+@dataclass(frozen=True)
+class Section:
+    """One section of a filing, as the company-corpus sidecar gives it.
+
+    ``name`` is the section's name (``"Item 7"``, ``"EX-31"``); ``kind`` is ``"item"``,
+    ``"exhibit"`` or ``"other"``; ``start`` and ``end`` are Python code-point offsets into the
+    Markdown, ``end`` excluded.
+    """
+
+    name: str
+    kind: str
+    start: int
+    end: int
+
+
+@dataclass
+class SectionPoints:
+    """The points of one filing, ready to be upserted into a hybrid collection.
+
+    The four lists are aligned: point ``i`` has id ``ids[i]``, dense vector ``dense[i]``, sparse
+    vector ``sparse[i]`` and payload ``payloads[i]``.
+
+    - ``ids``: ``point_id(doc_id, 0, n)`` for chunk numbers ``n`` = 0..len-1.
+    - ``dense``: ``float32`` array of shape ``(len(ids), dim)``.
+    - ``sparse``: one ``models.SparseVector`` per point, **an empty list** when
+      :func:`section_points` was given no sparse encoder (a dense-only collection).
+    - ``payloads``: the schema v2 payload plus ``section`` and ``section_kind``.
+    - ``coverage``: ``lines`` (lines checked, over the kept sections), ``missing`` (lines held by
+      no chunk, at most ``max_missing_lines`` per section), ``chunks``, ``skipped_sections`` and
+      ``empty_sections`` (names, in document order).
+    """
+
+    ids: list[int]
+    dense: np.ndarray
+    sparse: list[models.SparseVector]
+    payloads: list[dict[str, Any]]
+    coverage: dict[str, Any] = field(default_factory=dict)
+
+
+def _check_tiling(markdown: str, sections: Sequence[Section], doc_id: str) -> list[Section]:
+    """``sections`` sorted by start; ``ValueError`` unless they tile ``markdown`` exactly."""
+    for section in sections:
+        if not isinstance(section, Section):
+            raise TypeError(f"sections must hold Section objects, got {type(section).__name__} "
+                            f"(document {doc_id!r})")
+        if any(isinstance(v, bool) or not isinstance(v, int) for v in (section.start, section.end)):
+            raise TypeError(f"section {section.name!r} has non-integer offsets (document {doc_id!r})")
+    ordered = sorted(sections, key=lambda section: section.start)
+    if not ordered:
+        if markdown:
+            raise ValueError(f"no section given for a non-empty Markdown (document {doc_id!r})")
+        return ordered
+    expected = 0
+    for section in ordered:
+        if section.start != expected or section.end < section.start:
+            raise ValueError(
+                f"sections do not tile the Markdown: section {section.name!r} spans "
+                f"[{section.start}, {section.end}) where offset {expected} was expected (document {doc_id!r})"
+            )
+        expected = section.end
+    if expected != len(markdown):
+        raise ValueError(
+            f"sections do not tile the Markdown: they end at {expected}, the Markdown at "
+            f"{len(markdown)} (document {doc_id!r})"
+        )
+    return ordered
+
+
+def section_points(
+    markdown: str,
+    sections: Sequence[Section],
+    doc_id: str,
+    metadata: Mapping[str, Any],
+    *,
+    title: str,
+    filename: str,
+    embedder: Embedder,
+    sparse: SparseEncoder | None,
+    options: ChunkingOptions,
+    tokenizer: SupportsEncode,
+    skip_section: Callable[[Section], bool] = lambda s: False,
+    max_missing_lines: int = 0,
+    ingestion_date: str | None = None,
+) -> SectionPoints:
+    """Chunk, check and embed one filing; return its points, or raise and embed nothing.
+
+    - ``sections`` must tile ``markdown`` (sorted by start, the first at 0, each starting where
+      the previous one ends, the last ending at ``len(markdown)``): ``ValueError`` naming
+      ``doc_id`` otherwise. They are taken in document order, whatever the order given.
+    - A section for which ``skip_section`` is true is left out (``coverage["skipped_sections"]``):
+      not chunked, not checked, never embedded.
+    - A kept section whose text is blank gives no chunk and is not a coverage failure
+      (``coverage["empty_sections"]``).
+    - Every other kept section is chunked alone, ``chunk_markdown(text, options=options,
+      title=title, tokenizer=tokenizer)``, and checked with ``missing_lines``. More than
+      ``max_missing_lines`` lines held by no chunk (default 0: the ``coverage_max_missing_lines``
+      setting) raises :class:`~rag_engine.coverage.CoverageError` with the section's name and
+      ``doc_id``. All sections are checked **before any embedder call**, dense or sparse.
+    - Chunk numbers run 0..n-1 over the kept sections in order; the id of chunk ``n`` is
+      ``point_id(doc_id, 0, n)`` (a Markdown filing has no pages).
+    - The payload is ``build_payload(doc_id, metadata, filename=filename, chunk_number=n,
+      ingestion_date=..., text=chunk.text, page=None, context=chunk.context)`` plus ``section``
+      and ``section_kind``. ``metadata`` may not set a reserved key (``section``, ``section_kind``
+      and ``context`` included): ``ValueError`` naming it, before anything is chunked.
+    - The dense vectors (``embedder.encode_passage``) and the sparse ones
+      (``sparse.encode_passages``) are both computed from ``chunk.embedded_text``, the context
+      and the text, so a heading is searchable by both. ``sparse=None`` gives an empty
+      ``SectionPoints.sparse`` (dense-only collection).
+    - ``ingestion_date``: written on every point; ``None`` means now
+      (``datetime.datetime.now().isoformat()``, read once per filing).
+    """
+    if not isinstance(doc_id, str) or not doc_id.strip():
+        raise ValueError(f"doc_id must be a non-blank string, got {doc_id!r}")
+    if isinstance(max_missing_lines, bool) or not isinstance(max_missing_lines, int) or max_missing_lines < 0:
+        raise ValueError(
+            f"max_missing_lines must be an integer >= 0, got {max_missing_lines!r} (document {doc_id!r})"
+        )
+    if ingestion_date is not None and (not isinstance(ingestion_date, str) or not ingestion_date.strip()):
+        raise ValueError(
+            f"ingestion_date must be a non-blank ISO 8601 string or None, got {ingestion_date!r}"
+        )
+    if not isinstance(metadata, Mapping):
+        raise TypeError(f"metadata must be a mapping, got {type(metadata).__name__} (document {doc_id!r})")
+    # A reserved key in the metadata is the caller's error: found on a payload thrown away.
+    build_payload(doc_id, metadata, filename=filename, chunk_number=0, ingestion_date="", text="", page=None)
+    ordered = _check_tiling(markdown, sections, doc_id)
+
+    kept: list[tuple[Section, Chunk]] = []
+    skipped: list[str] = []
+    empty: list[str] = []
+    lines = missing = 0
+    for section in ordered:
+        if skip_section(section):
+            skipped.append(section.name)
+            continue
+        text = markdown[section.start:section.end]
+        if not text.strip():
+            empty.append(section.name)
+            continue
+        chunks = chunk_markdown(text, options=options, title=title, tokenizer=tokenizer)
+        lost = missing_lines(text, chunks)
+        if len(lost) > max_missing_lines:
+            raise CoverageError(lost, section=section.name, doc_id=doc_id)
+        lines += len(dict.fromkeys(_lines(text)))
+        missing += len(lost)
+        kept.extend((section, chunk) for chunk in chunks)
+
+    texts = [chunk.embedded_text for _, chunk in kept]
+    dense = np.asarray(embedder.encode_passage(texts), dtype=np.float32)
+    if len(dense) != len(texts):
+        raise ValueError(
+            f"the embedder returned {len(dense)} vectors for {len(texts)} chunks (document {doc_id!r})"
+        )
+    sparse_vectors = list(sparse.encode_passages(texts)) if sparse is not None else []
+    if sparse is not None and len(sparse_vectors) != len(texts):
+        raise ValueError(
+            f"the sparse encoder returned {len(sparse_vectors)} vectors for {len(texts)} chunks "
+            f"(document {doc_id!r})"
+        )
+
+    when = ingestion_date if ingestion_date is not None else datetime.datetime.now().isoformat()
+    ids: list[int] = []
+    payloads: list[dict[str, Any]] = []
+    for number, (section, chunk) in enumerate(kept):
+        ids.append(point_id(doc_id, page_for_id(None), number))
+        payload = build_payload(
+            doc_id, metadata, filename=filename, chunk_number=number, ingestion_date=when,
+            text=chunk.text, page=None, context=chunk.context,
+        )
+        payload["section"] = section.name
+        payload["section_kind"] = section.kind
+        payloads.append(payload)
+    return SectionPoints(
+        ids=ids,
+        dense=dense,
+        sparse=sparse_vectors,
+        payloads=payloads,
+        coverage={
+            "lines": lines,
+            "missing": missing,
+            "chunks": len(kept),
+            "skipped_sections": skipped,
+            "empty_sections": empty,
+        },
+    )

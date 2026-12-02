@@ -1,0 +1,240 @@
+"""``section_points``: the points of one filing, section by section, behind the coverage gate.
+
+Offline: a fake word tokenizer, ``FakeEmbedder`` and a fake sparse encoder.
+"""
+
+import importlib.util
+
+import numpy as np
+import pytest
+from qdrant_client import models
+
+from rag_engine import sections as sections_module
+from rag_engine.chunking import Chunk, ChunkingOptions
+from rag_engine.coverage import CoverageError
+from rag_engine.embedding import FakeEmbedder, ModelSpec
+from rag_engine.schema import RESERVED_KEYS, point_id
+from rag_engine.sections import Section, SectionPoints, section_points
+
+pytestmark = pytest.mark.skipif(
+    importlib.util.find_spec("chunknorris") is None, reason="needs the ingest extra"
+)
+
+SPEC = ModelSpec(name="fake", dim=8, passage_prefix="passage: ", query_prefix="query: ")
+DOC_ID = "contoso-10k-2025"
+TITLE = "Contoso Corporation Annual Report on Form 10-K"
+METADATA = {"corpus": "company", "doc_type": "10-K", "date": "2025-07-30", "year": 2025}
+WHEN = "2026-12-02T10:00:00"
+
+# Each section is long enough for ChunkNorris to keep its chunk (min_chunk_word_count=15).
+FRONT = (
+    "# Contoso Corporation\n\nAnnual report on Form 10-K for the fiscal year ended June 30, 2025, "
+    "filed with the Securities and Exchange Commission by the registrant.\n\n"
+)
+ITEM1 = (
+    "# Item 1. Business\n\nContoso builds cloud software for small businesses in North America, "
+    "Europe and Asia, and sells it by subscription through partners.\n\n"
+)
+ITEM7 = (
+    "# Item 7. Management's Discussion and Analysis\n\n"
+    "Revenue grew 12 % in fiscal year 2025, driven by cloud services and by the new analytics suite.\n\n"
+    "Operating expenses rose 4 %.\n\n"
+)
+EX31 = (
+    "# EX-31 Certification\n\nI, Jane Doe, certify that I have reviewed this annual report on Form 10-K "
+    "of Contoso Corporation and that it contains no untrue statement.\n"
+)
+MARKDOWN = FRONT + ITEM1 + ITEM7 + EX31
+
+
+def _tile(*parts):
+    """Sections tiling ``"".join(text for _, _, text in parts)``."""
+    out, start = [], 0
+    for name, kind, text in parts:
+        out.append(Section(name=name, kind=kind, start=start, end=start + len(text)))
+        start += len(text)
+    return out
+
+
+SECTIONS = _tile(
+    ("front", "other", FRONT),
+    ("Item 1", "item", ITEM1),
+    ("Item 7", "item", ITEM7),
+    ("EX-31", "exhibit", EX31),
+)
+
+
+class FakeTokenizer:
+    """One token per whitespace word, plus two special tokens."""
+
+    def encode(self, text: str) -> list[int]:
+        return [0] * (len(text.split()) + 2)
+
+
+class FakeSparse:
+    """A sparse encoder that records what it was given."""
+
+    def __init__(self):
+        self.calls: list[str] = []
+
+    def encode_passages(self, texts):
+        self.calls.extend(texts)
+        return [models.SparseVector(indices=[len(text)], values=[1.0]) for text in texts]
+
+    def encode_queries(self, texts):  # pragma: no cover - not used here
+        return [models.SparseVector(indices=[0], values=[1.0]) for _ in texts]
+
+
+def _run(markdown=MARKDOWN, sections=SECTIONS, *, embedder=None, sparse="fake", metadata=METADATA, **kwargs):
+    embedder = embedder if embedder is not None else FakeEmbedder(SPEC)
+    sparse = FakeSparse() if sparse == "fake" else sparse
+    kwargs.setdefault("ingestion_date", WHEN)
+    return section_points(
+        markdown, sections, DOC_ID, metadata,
+        title=TITLE, filename="contoso-10k-2025.md", embedder=embedder, sparse=sparse,
+        options=ChunkingOptions.v2(), tokenizer=FakeTokenizer(), **kwargs,
+    )
+
+
+def test_points_carry_section_and_context():
+    result = _run()
+    assert isinstance(result, SectionPoints)
+    assert [p["section"] for p in result.payloads] == ["front", "Item 1", "Item 7", "EX-31"]
+    assert [p["section_kind"] for p in result.payloads] == ["other", "item", "item", "exhibit"]
+    item7 = result.payloads[2]
+    assert item7["context"] == TITLE  # the section's own heading opens its text
+    assert item7["text"].startswith("# Item 7. Management's Discussion and Analysis")
+    assert "Revenue grew 12 %" in item7["text"]
+    assert item7["doc_id"] == DOC_ID and item7["filename"] == "contoso-10k-2025.md"
+    assert item7["ingestion_date"] == WHEN and item7["corpus"] == "company"
+    assert "page" not in item7
+    assert item7["date_start"] == "2025-07-30T00:00:00Z"
+    assert [p["chunk_number"] for p in result.payloads] == [0, 1, 2, 3]
+
+
+def test_ids_stable_across_runs():
+    first, second = _run(), _run()
+    assert first.ids == second.ids
+    assert first.ids == [point_id(DOC_ID, 0, n) for n in range(len(first.payloads))]
+    assert np.array_equal(first.dense, second.dense)
+    assert first.dense.dtype == np.float32 and first.dense.shape == (4, SPEC.dim)
+
+
+def test_skipped_section_not_embedded():
+    embedder, sparse = FakeEmbedder(SPEC), FakeSparse()
+    result = _run(embedder=embedder, sparse=sparse, skip_section=lambda s: s.name == "EX-31")
+    assert not any("Jane Doe" in text for text in embedder.calls)
+    assert not any("Jane Doe" in text for text in sparse.calls)
+    assert [p["section"] for p in result.payloads] == ["front", "Item 1", "Item 7"]
+    assert result.coverage["skipped_sections"] == ["EX-31"]
+
+
+def test_coverage_failure_raises_before_embedding(monkeypatch):
+    real = sections_module.chunk_markdown
+
+    def lossy(text, **kwargs):
+        chunks = real(text, **kwargs)
+        return [Chunk(c.text.replace("Operating expenses rose 4 %.", ""), c.page, c.context) for c in chunks]
+
+    monkeypatch.setattr(sections_module, "chunk_markdown", lossy)
+    embedder, sparse = FakeEmbedder(SPEC), FakeSparse()
+    with pytest.raises(CoverageError) as raised:
+        _run(embedder=embedder, sparse=sparse)
+    assert raised.value.section == "Item 7" and raised.value.doc_id == DOC_ID
+    assert raised.value.missing == ["Operating expenses rose 4 %."]
+    assert embedder.calls == [] and sparse.calls == []
+
+
+def test_max_missing_lines_tolerates_that_many(monkeypatch):
+    real = sections_module.chunk_markdown
+
+    def lossy(text, **kwargs):
+        return [Chunk(c.text.replace("Operating expenses rose 4 %.", ""), c.page, c.context)
+                for c in real(text, **kwargs)]
+
+    monkeypatch.setattr(sections_module, "chunk_markdown", lossy)
+    result = _run(max_missing_lines=1)
+    assert result.coverage["missing"] == 1
+
+
+def test_metadata_cannot_set_section():
+    assert {"section", "section_kind", "context"} <= set(RESERVED_KEYS)
+    embedder = FakeEmbedder(SPEC)
+    with pytest.raises(ValueError, match="section"):
+        _run(embedder=embedder, metadata={**METADATA, "section": "Item 7"})
+    with pytest.raises(ValueError, match="section_kind"):
+        _run(metadata={**METADATA, "section_kind": "item"})
+    assert embedder.calls == []
+
+
+def test_dense_and_sparse_come_from_the_embedded_text():
+    embedder, sparse = FakeEmbedder(SPEC), FakeSparse()
+    result = _run(embedder=embedder, sparse=sparse)
+    expected = [f"{p['context']}\n\n{p['text']}" for p in result.payloads]
+    assert sparse.calls == expected
+    assert embedder.calls == ["passage: " + text for text in expected]
+    assert len(result.sparse) == len(result.ids)
+    assert any("Item 7. Management's Discussion" in text for text in sparse.calls)
+
+
+def test_dense_only_without_sparse_encoder():
+    result = _run(sparse=None)
+    assert result.sparse == [] and len(result.ids) == 4
+
+
+def test_coverage_report():
+    result = _run()
+    assert result.coverage == {
+        "lines": 9, "missing": 0, "chunks": 4, "skipped_sections": [], "empty_sections": [],
+    }
+
+
+def test_blank_section_is_reported_not_a_failure():
+    blank = "\n\n   \n"
+    sections = _tile(("Item 1", "item", ITEM1), ("Item 1A", "item", blank), ("Item 7", "item", ITEM7))
+    result = _run(ITEM1 + blank + ITEM7, sections)
+    assert result.coverage["empty_sections"] == ["Item 1A"]
+    assert [p["section"] for p in result.payloads] == ["Item 1", "Item 7"]
+
+
+def test_sections_are_taken_in_document_order():
+    result = _run(sections=list(reversed(SECTIONS)))
+    assert [p["section"] for p in result.payloads] == ["front", "Item 1", "Item 7", "EX-31"]
+
+
+@pytest.mark.parametrize(
+    "sections",
+    [
+        [],
+        SECTIONS[1:],  # does not start at 0
+        SECTIONS[:-1],  # does not reach the end
+        [SECTIONS[0], SECTIONS[2], SECTIONS[3]],  # a gap
+        [*SECTIONS, Section("dup", "item", SECTIONS[2].start, SECTIONS[2].end)],  # an overlap
+        [SECTIONS[0], Section("bad", "item", SECTIONS[1].start, SECTIONS[1].start - 1), *SECTIONS[1:]],
+    ],
+    ids=["none", "late-start", "short", "gap", "overlap", "reversed"],
+)
+def test_sections_must_tile_the_markdown(sections):
+    embedder = FakeEmbedder(SPEC)
+    with pytest.raises(ValueError, match=DOC_ID):
+        _run(sections=sections, embedder=embedder)
+    assert embedder.calls == []
+
+
+def test_ingestion_date_defaults_to_now_once():
+    result = _run(ingestion_date=None)
+    dates = {p["ingestion_date"] for p in result.payloads}
+    assert len(dates) == 1 and dates.pop()[:4].isdigit()
+
+
+@pytest.mark.parametrize("bad", [-1, True, 1.5])
+def test_max_missing_lines_is_checked(bad):
+    with pytest.raises(ValueError, match="max_missing_lines"):
+        _run(max_missing_lines=bad)
+
+
+def test_sections_must_be_section_objects_with_integer_offsets():
+    with pytest.raises(TypeError, match=DOC_ID):
+        _run(sections=[(s.name, s.kind, s.start, s.end) for s in SECTIONS])
+    with pytest.raises(TypeError, match="non-integer offsets"):
+        _run(sections=[Section("all", "other", 0, float(len(MARKDOWN)))])

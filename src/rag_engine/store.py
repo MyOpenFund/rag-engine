@@ -1030,7 +1030,8 @@ class QdrantStore:
         Refused, before anything is sent:
 
         * a key of :data:`rag_engine.schema.RESERVED_KEYS` (``doc_id``, ``filename``,
-          ``chunk_number``, ``ingestion_date``, ``text``, ``page``), whatever its value:
+          ``chunk_number``, ``ingestion_date``, ``text``, ``page``, ``context``, ``section``,
+          ``section_kind``), whatever its value:
           :class:`ReservedKeyError` naming every such key. They say which chunk a point is
           and where it comes from; only a new ingestion changes them;
         * one of ``date``, ``date_precision``, ``date_start``, ``date_end`` without the three
