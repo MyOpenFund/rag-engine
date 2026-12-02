@@ -188,6 +188,7 @@ def test_fastembed_loaded_without_being_installed_is_reported():
 PUBLIC_NAMES = {
     "rag_engine": {"__version__"},
     "rag_engine.errors": {"RagEngineError"},
+    "rag_engine.coverage": {"CoverageError", "missing_lines"},
     "rag_engine.config": {
         "BACKENDS",
         "DATE_FILTER_MODES",

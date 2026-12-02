@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from rag_engine.chunking import ChunkingOptions, chunk_markdown
+from rag_engine.coverage import missing_lines
 
 pytestmark = pytest.mark.skipif(
     importlib.util.find_spec("chunknorris") is None, reason="needs the ingest extra"
@@ -52,11 +53,6 @@ def _load_section_pieces():
     return module.section_pieces
 
 
-def _norm(text: str) -> str:
-    """Lower-case words and numbers, one space apart, with a space at both ends (word bounds)."""
-    return " " + " ".join(re.findall(r"[a-z0-9]+", text.lower())) + " "
-
-
 def _sections(text: str) -> list[tuple[str, int, int]]:
     starts = []
     for name, marker in SECTION_MARKERS:
@@ -72,21 +68,9 @@ def _lines(text: str) -> list[str]:
 
 
 def _missing(piece: str, profile: str) -> list[str]:
-    """The lines of ``piece`` that occur fewer times in its chunks than in the piece.
-
-    Counting occurrences, rather than testing containment, keeps a lost line from being masked by
-    the same words elsewhere (a table of contents link and the table row repeating it). A chunk's
-    text and its context are both searched: in v2 a heading lives in the context, and a line
-    directly above a ``---`` page break is a setext heading (the fixture has one, as filings do).
-    Each distinct context is counted once, since v2 repeats it on every chunk under the heading.
-    """
+    """The lines of ``piece`` its chunks lose (:func:`rag_engine.coverage.missing_lines`)."""
     chunks = chunk_markdown(piece, options=PRODUCTION[profile], title=TITLE, tokenizer=FakeTokenizer())
-    contexts = dict.fromkeys(chunk.context for chunk in chunks if chunk.context)
-    seen = _norm("\n".join([chunk.text for chunk in chunks] + list(contexts)))
-    source = _norm(piece)
-    return [
-        line for line in dict.fromkeys(_lines(piece)) if seen.count(_norm(line)) < source.count(_norm(line))
-    ]
+    return missing_lines(piece, chunks)
 
 
 @pytest.fixture(scope="module")
