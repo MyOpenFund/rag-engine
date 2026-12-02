@@ -75,8 +75,8 @@ def _cash_flow_rows(count: int = 80) -> list[str]:
 ROWS = _cash_flow_rows()
 
 
-def _document(header: str, lead_rows: list[str], rows: list[str] = ROWS) -> str:
-    table = "\n".join([header, SEPARATOR, *lead_rows, *rows])
+def _document(header: str, lead_rows: list[str], rows: list[str] = ROWS, separator: str = SEPARATOR) -> str:
+    table = "\n".join([header, separator, *lead_rows, *rows])
     return (
         "# Item 8. Financial Statements and Supplementary Data\n\n"
         "## Cash Flows Statements\n\n"
@@ -104,9 +104,14 @@ def _no_repeat_v2() -> ChunkingOptions:
 
 
 def test_the_option_is_on_in_v2_only():
-    assert ChunkingOptions().repeat_first_row_when_blank_header is False
-    assert ChunkingOptions.v2().repeat_first_row_when_blank_header is True
-    assert "repeat_first_row_when_blank_header" in (ChunkingOptions.__doc__ or "")
+    v1, v2 = ChunkingOptions(), ChunkingOptions.v2()
+    assert v1.repeat_first_row_when_blank_header is False
+    assert (v1.repeat_head_max_rows, v1.repeat_head_max_tokens) == (None, None)
+    assert v2.repeat_first_row_when_blank_header is True
+    assert (v2.repeat_head_max_rows, v2.repeat_head_max_tokens) == (3, 120)
+    assert v2.repeat_head_max_tokens == v2.context_max_tokens
+    for name in ("repeat_first_row_when_blank_header", "repeat_head_max_rows", "repeat_head_max_tokens"):
+        assert name in (ChunkingOptions.__doc__ or "")
 
 
 @pytest.mark.parametrize(
@@ -118,8 +123,36 @@ def test_the_option_is_on_in_v2_only():
             {"repeat_first_row_when_blank_header": 1, "max_chunk_token_count": 100, "version": "v2"},
             "must be a bool",
         ),
+        ({"repeat_head_max_rows": 3}, 'version "v1"'),
+        ({"repeat_head_max_tokens": 120}, 'version "v1"'),
+        (
+            {
+                "max_chunk_token_count": 480,
+                "version": "v2",
+                "repeat_first_row_when_blank_header": True,
+                "repeat_head_max_rows": 0,
+            },
+            "repeat_head_max_rows must be an integer of at least 1",
+        ),
+        (
+            {
+                "max_chunk_token_count": 480,
+                "version": "v2",
+                "repeat_first_row_when_blank_header": True,
+                "repeat_head_max_tokens": True,
+            },
+            "repeat_head_max_tokens must be an integer of at least 1",
+        ),
     ],
-    ids=["no-cap", "labelled-v1", "not-a-bool"],
+    ids=[
+        "no-cap",
+        "labelled-v1",
+        "not-a-bool",
+        "rows-labelled-v1",
+        "tokens-labelled-v1",
+        "rows-zero",
+        "tokens-bool",
+    ],
 )
 def test_the_option_is_validated(kwargs, message):
     with pytest.raises(ValueError, match=message):
@@ -254,12 +287,11 @@ def test_v1_of_a_blank_header_table_is_chunknorris_output():
 # --- the two chunk-split questions of the filings eval ------------------------------------------
 
 
-def _script(name: str):
-    if name in sys.modules:
-        return sys.modules[name]
+def _script(name: str, monkeypatch):
+    """``scripts/<name>.py`` as a module, in ``sys.modules`` for the test only (``monkeypatch``)."""
     spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module  # dataclasses look their module up
+    monkeypatch.setitem(sys.modules, name, module)  # dataclasses look their module up
     spec.loader.exec_module(module)
     return module
 
@@ -318,10 +350,11 @@ def chunk_split_setup(tmp_path_factory):
 
 
 @pytest.mark.parametrize("cut", ["document", "section"])
-def test_eval_chunk_split_reachable(chunk_split_setup, cut):
+def test_eval_chunk_split_reachable(chunk_split_setup, cut, monkeypatch):
     directory, questions = chunk_split_setup
-    check = _script("check_filings_eval")
-    runner = _script("filings_eval")
+    # filings_eval first: check_filings_eval's _runner() takes it from sys.modules.
+    runner = _script("filings_eval", monkeypatch)
+    check = _script("check_filings_eval", monkeypatch)
     tokenizer = runner._WordTokenizer()
     chunks = check.chunk_texts(directory, "v2", cut, tokenizer, sorted(CHUNK_SPLIT.values()))
     for question in questions:
@@ -393,3 +426,76 @@ def test_a_yaml_header_without_bom_or_crlf_is_parsed_as_before():
         _parsed(YAML_HEADER)
         == "title: Foxtrot Annual Report\ntags: alpha, bravo\n\n---\nIndia body paragraph here."
     )
+
+
+# --- head rows through the years row (real MarkItDown tables) ----------------------------------
+
+FIXTURES = ROOT / "tests" / "fixtures"
+
+
+def _real_table(name: str) -> list[str]:
+    """The lines of a real MarkItDown table excerpt (public SEC 10-K data)."""
+    return (FIXTURES / name).read_text(encoding="utf-8").strip("\n").split("\n")
+
+
+def _long(table: list[str], extra: int = 80) -> str:
+    """``table`` made long enough to be split: its body rows repeated, numbered."""
+    filler = [f"| Item {i} of the statement | | | {i:,} | | | {i + 1:,} | |" for i in range(extra)]
+    return _document(table[0], [], [*table[2:], *filler], separator=table[1])
+
+
+def test_amzn_label_row_then_years_row_are_both_repeated():
+    table = _real_table("real_table_amzn_fy2025.md")
+    label, years = table[3], table[4]
+    assert "Year Ended December 31," in label and "2025" in years and "2025" not in label
+    pieces = _table_chunks(_chunks(_long(table)))
+    assert len(pieces) >= 2
+    for piece in pieces[1:]:
+        lines = piece.text.splitlines()
+        assert lines[:4] == [table[0], table[1], label, years], lines[:5]
+    for piece in pieces:
+        assert label in piece.text.splitlines() and years in piece.text.splitlines()
+
+
+def test_msft_label_and_years_in_one_row_unchanged():
+    table = _real_table("real_table_msft_fy2026.md")
+    years = table[3]
+    assert "2026" in years and "In millions" in years
+    pieces = _table_chunks(_chunks(_long(table)))
+    assert len(pieces) >= 2
+    for piece in pieces[1:]:
+        assert piece.text.splitlines()[:3] == [table[0], table[1], years]
+        assert piece.text.splitlines()[3] != table[5]  # only the years row, not the blank rows below
+
+
+def test_a_label_a_blank_row_then_years_skips_the_blank_row():
+    lead = ["| (In millions) |  |  |  |  |  |  |  |  |  |", BLANK_ROW, YEAR_ROW]
+    pieces = _table_chunks(_chunks(_document(BLANK_HEADER, lead)))
+    assert len(pieces) >= 2
+    assert pieces[0].text.splitlines()[2:5] == lead
+    for piece in pieces[1:]:
+        assert piece.text.splitlines()[:4] == [BLANK_HEADER, SEPARATOR, lead[0], YEAR_ROW]
+
+
+def test_a_head_over_the_token_bound_repeats_the_header_alone():
+    wide_label = "| " + " ".join(f"word{i}" for i in range(130)) + " |  |  |  |  |  |  |  |  |  |"
+    pieces = _table_chunks(_chunks(_document(BLANK_HEADER, [wide_label, YEAR_ROW])))
+    assert len(pieces) >= 2
+    for piece in pieces[1:]:
+        lines = piece.text.splitlines()
+        assert lines[:2] == [BLANK_HEADER, SEPARATOR]
+        assert wide_label not in lines and YEAR_ROW not in lines
+
+
+def test_years_past_max_rows_repeat_the_first_non_blank_row_only():
+    lead = [f"| Label row {i} |  |  |  |  |  |  |  |  |  |" for i in range(3)] + [YEAR_ROW]
+    pieces = _table_chunks(_chunks(_document(BLANK_HEADER, lead)))
+    assert len(pieces) >= 2
+    for piece in pieces[1:]:
+        lines = piece.text.splitlines()
+        assert lines[:3] == [BLANK_HEADER, SEPARATOR, lead[0]]
+        assert lead[1] not in lines and YEAR_ROW not in lines
+    # With a bound of four rows the years row is reached: the four rows are repeated.
+    options = dataclasses.replace(ChunkingOptions.v2(), repeat_head_max_rows=4)
+    for piece in _table_chunks(_chunks(_document(BLANK_HEADER, lead), options))[1:]:
+        assert piece.text.splitlines()[2:6] == lead

@@ -170,15 +170,24 @@ class ChunkingOptions:
       lines packed together; only between the windows of a single block.
     - ``repeat_first_row_when_blank_header``: when a table is split and its header row is blank
       (every cell empty or whitespace, as MarkItDown writes the tables of converted filings, whose
-      years sit in the first data row), the first data row is repeated after the separator line in
-      every piece, so that a row cut from the top of its table keeps its years. "First data row" is
-      the first row with a non-blank cell (blank rows above it are skipped; a table whose rows are
-      all blank repeats nothing). The repeated row counts against ``max_chunk_token_count``; it is
-      not counted in ``table_rows_per_chunk``. A piece whose row does not fit beside the header and
-      the repeated row gets the header alone, and when the header and that row do not fit even
-      together they are never repeated. A table whose header has a non-blank cell, or that fits
-      whole, is cut as before. Only with ``max_chunk_token_count`` (refused otherwise: there is no
-      table split without it).
+      years sit in the first data rows), the head rows of the table are repeated after the
+      separator line in every piece, so that a row cut from the top of its table keeps its years.
+      The head rows are the leading non-blank data rows up to and including the first one with a
+      year-like cell (``19xx`` or ``20xx`` as a word), looked for in the first
+      ``repeat_head_max_rows`` non-blank rows; blank rows are skipped and never repeated. With no
+      such row there, or with ``repeat_head_max_rows`` unset, the head is the first non-blank row
+      alone (a table whose rows are all blank repeats nothing). The repeated copies count against
+      ``max_chunk_token_count``; they are not counted in ``table_rows_per_chunk``. A piece whose
+      first row does not fit beside the header and the head gets the header alone. A table whose
+      header has a non-blank cell, or that fits whole, is cut as before. Only with
+      ``max_chunk_token_count`` (refused otherwise: there is no table split without it).
+    - ``repeat_head_max_rows``: the most non-blank rows the head may hold (the years row included);
+      ``None``: the first non-blank row alone.
+      Unused without ``repeat_first_row_when_blank_header`` (one switch turns repetition off).
+    - ``repeat_head_max_tokens``: the most tokens the head rows may take (counted by the tokenizer,
+      its special tokens included); a longer head is not repeated, the pieces get the header alone.
+      ``None``: no bound of its own.
+      Unused without ``repeat_first_row_when_blank_header`` (one switch turns repetition off).
     - ``version``: a label of the profile, ``"v1"`` or ``"v2"``, for a collection to record
       what it was ingested with. It changes nothing in the cut, and ``"v1"`` is refused when
       any of the fields above is set, so the label cannot misstate the cut.
@@ -194,6 +203,8 @@ class ChunkingOptions:
     overlap_tokens: int = 0
     context_max_tokens: int | None = None
     repeat_first_row_when_blank_header: bool = False
+    repeat_head_max_rows: int | None = None
+    repeat_head_max_tokens: int | None = None
     version: str = "v1"
 
     @classmethod
@@ -209,7 +220,10 @@ class ChunkingOptions:
         - ``context_max_tokens=120``: a quarter of the cap (the most allowed is half), so that the
           context never crowds the text out.
         - ``repeat_first_row_when_blank_header=True``: a split table with a blank header row repeats
-          its first data row (the years of a converted filing's table) in every piece.
+          its head rows, through the years row of a converted filing's table, in every piece.
+        - ``repeat_head_max_rows=3``: a label row (``Year Ended December 31,``), a unit row and the
+          years row, the most seen in converted 10-Ks.
+        - ``repeat_head_max_tokens=120``: as ``context_max_tokens``, a quarter of the cap.
 
         A collection ingested with v1 needs a clean re-ingestion to move to v2.
         """
@@ -220,6 +234,8 @@ class ChunkingOptions:
             overlap_tokens=32,
             context_max_tokens=120,
             repeat_first_row_when_blank_header=True,
+            repeat_head_max_rows=3,
+            repeat_head_max_tokens=120,
             version="v2",
         )
 
@@ -247,6 +263,8 @@ class ChunkingOptions:
             ("table_rows_per_chunk", 1, True),
             ("overlap_tokens", 0, False),
             ("context_max_tokens", 1, True),
+            ("repeat_head_max_rows", 1, True),
+            ("repeat_head_max_tokens", 1, True),
         ):
             value = getattr(self, name)
             if value is None and nullable:
@@ -295,6 +313,8 @@ class ChunkingOptions:
             or self.overlap_tokens
             or self.context_max_tokens is not None
             or self.repeat_first_row_when_blank_header
+            or self.repeat_head_max_rows is not None
+            or self.repeat_head_max_tokens is not None
         ):
             raise ValueError(
                 'version "v1" is the profile without any v2 field: set version="v2" (or use v2())'
@@ -480,10 +500,10 @@ def chunk_markdown(
     With a token cap, no chunk has more than ``max_chunk_token_count`` tokens once embedded
     (:attr:`Chunk.embedded_text`, the tokenizer's special tokens included). A chunk under the cap
     is left as ChunkNorris cut it. A longer one is split: a markdown table into pieces that each
-    repeat its header row and separator line (and its first data row under a blank header, with
-    ``repeat_first_row_when_blank_header``), other text by paragraphs, a paragraph longer than
-    the cap by windows of words with ``overlap_tokens`` of overlap. Pieces keep the page of the
-    chunk they come from.
+    repeat its header row and separator line (and its head rows, through the years row, under a
+    blank header, with ``repeat_first_row_when_blank_header``), other text by paragraphs, a
+    paragraph longer than the cap by windows of words with ``overlap_tokens`` of overlap. Pieces
+    keep the page of the chunk they come from.
 
     With ``context_header``, ``title`` is the first element of ``Chunk.context`` (the first
     heading is not repeated when it is the title); without a title the context is the headings.
@@ -903,22 +923,36 @@ def _is_blank_row(line: str) -> bool:
     return all(not cell.strip() for cell in cells.split("|"))
 
 
-def _repeated_row(header: list[str], rows: list[str], options: ChunkingOptions) -> int | None:
-    """The index in ``rows`` of the row every piece repeats after the separator, ``None`` for none.
+#: A year-like cell value: the test for the row of years that closes the head of a table.
+_YEAR = re.compile(r"\b(19|20)\d\d\b")
 
-    With ``repeat_first_row_when_blank_header`` and a blank header row: the first row with a
-    non-blank cell (the years of a converted filing's table); blank rows above it are skipped.
+
+def _head_rows(header: list[str], rows: list[str], options: ChunkingOptions, count) -> list[int]:
+    """The indexes in ``rows`` of the head rows every piece repeats after the separator; ``[]``: none.
+
+    With ``repeat_first_row_when_blank_header`` and a blank header row: the leading non-blank rows
+    through the first one with a year (within ``repeat_head_max_rows`` non-blank rows), else the
+    first non-blank row alone; ``[]`` when the head takes more than ``repeat_head_max_tokens``.
     """
     if not options.repeat_first_row_when_blank_header or not _is_blank_row(header[0]):
-        return None
-    return next((index for index, row in enumerate(rows) if not _is_blank_row(row)), None)
+        return []
+    limit = options.repeat_head_max_rows or 1
+    candidates = [index for index, row in enumerate(rows) if not _is_blank_row(row)][:limit]
+    if not candidates:
+        return []
+    through = next((n for n, index in enumerate(candidates, 1) if _YEAR.search(rows[index])), 1)
+    head = candidates[:through]
+    bound = options.repeat_head_max_tokens
+    if bound is not None and count("\n".join(rows[index] for index in head)) > bound:
+        return []
+    return head
 
 
 def _split_table(header: list[str], rows: list[str], fits, count, options: ChunkingOptions) -> list[str]:
     """Pieces of a table, each starting with its header row and separator line.
 
-    A piece that starts below the repeated row (:func:`_repeated_row`) has that row after the
-    separator too, when it fits beside the piece's first row; the pieces up to it have it in place.
+    A piece that starts below the head rows (:func:`_head_rows`) has them after the separator
+    too, when they fit beside the piece's first row; the pieces up to them have them in place.
     """
     head = "\n".join(header)
     if not fits(head):
@@ -926,8 +960,9 @@ def _split_table(header: list[str], rows: list[str], fits, count, options: Chunk
         return _windows("\n".join([*header, *rows]), fits, count, options.overlap_tokens)
     if not rows:
         return [head]
-    repeated = _repeated_row(header, rows, options)
-    repeat_head = head if repeated is None else head + "\n" + rows[repeated]
+    head_rows = _head_rows(header, rows, options, count)
+    repeat_head = "\n".join([head, *(rows[index] for index in head_rows)])
+    after_head = head_rows[-1] if head_rows else len(rows)
     pieces: list[str] = []
     group: list[str] = []
     group_head = head
@@ -948,7 +983,7 @@ def _split_table(header: list[str], rows: list[str], fits, count, options: Chunk
         ):
             emit()
         if not group:
-            lead = repeat_head if repeated is not None and index > repeated else head
+            lead = repeat_head if index > after_head else head
             group_head = lead if fits(lead + "\n" + row) else head
             if not fits(group_head + "\n" + row):
                 # A row that does not fit even alone: cut as text, without the header.
