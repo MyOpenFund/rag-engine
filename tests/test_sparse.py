@@ -9,6 +9,7 @@ are exercised by the test marked ``models`` (``pytest -m models tests/test_spars
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
 
@@ -19,6 +20,12 @@ import rag_engine.sparse as sparse_mod
 from rag_engine.config import Settings
 from rag_engine.embedding import ModelIntegrityError
 from rag_engine.sparse import SPARSE_MODELS, FastembedBm25, SparseEncoder, SparseModel
+
+#: These tests run fastembed's real BM25 code (the ``onnx`` extra); the light install skips them.
+needs_fastembed = pytest.mark.skipif(
+    importlib.util.find_spec("fastembed") is None,
+    reason="needs fastembed: pip install 'myopenfund-rag-engine[onnx]'",
+)
 
 REVISION = "0123456789abcdef0123456789abcdef01234567"
 FILES = {"config.json": "{}", "english.txt": "the\nof\nand\n", "french.txt": "le\nla\nde\n"}
@@ -53,6 +60,7 @@ def encoder(**options):
     return FastembedBm25(revision=REVISION, **options)
 
 
+@needs_fastembed
 def test_query_and_passage_share_terms(pinned):
     bm25 = encoder()
     (passage,) = bm25.encode_passages(["Capex rose in the third quarter"])
@@ -61,6 +69,7 @@ def test_query_and_passage_share_terms(pinned):
     assert len(query.indices) == 1
 
 
+@needs_fastembed
 def test_empty_text_gives_empty_vector(pinned):
     bm25 = encoder()
     assert bm25.encode_query("") == models.SparseVector(indices=[], values=[])
@@ -70,10 +79,12 @@ def test_empty_text_gives_empty_vector(pinned):
     assert bm25.encode_passages(["the of and ..."])[0].indices == []
 
 
+@needs_fastembed
 def test_no_passage_gives_no_vector(pinned):
     assert encoder().encode_passages([]) == []
 
 
+@needs_fastembed
 def test_one_vector_per_passage_in_order(pinned):
     bm25 = encoder()
     vectors = bm25.encode_passages(["capex", "", "revenue growth"])
@@ -81,6 +92,7 @@ def test_one_vector_per_passage_in_order(pinned):
     assert vectors[0] == bm25.encode_passages(["capex"])[0]
 
 
+@needs_fastembed
 def test_vectors_are_plain_sorted_unique_python_numbers(pinned):
     bm25 = encoder()
     passage = bm25.encode_passages(["capex capex revenue growth revenue"])[0]
@@ -92,6 +104,7 @@ def test_vectors_are_plain_sorted_unique_python_numbers(pinned):
         assert len(vector.indices) == len(vector.values)
 
 
+@needs_fastembed
 def test_passage_values_are_term_frequencies_and_query_values_are_binary(pinned):
     bm25 = encoder()
     (passage,) = bm25.encode_passages(["capex capex capex revenue"])
@@ -101,6 +114,7 @@ def test_passage_values_are_term_frequencies_and_query_values_are_binary(pinned)
     assert bm25.encode_query("capex capex revenue").values == [1.0, 1.0]
 
 
+@needs_fastembed
 def test_b_changes_the_weights_of_a_passage_longer_than_the_average(pinned):
     text = "capex " + " ".join(f"word{i}" for i in range(20))
     flat = encoder(b=0.0, avg_len=5.0).encode_passages([text])[0]
@@ -108,11 +122,13 @@ def test_b_changes_the_weights_of_a_passage_longer_than_the_average(pinned):
     assert flat.indices == normalised.indices and flat.values != normalised.values
 
 
+@needs_fastembed
 def test_a_bare_string_is_not_a_list_of_passages(pinned):
     with pytest.raises(TypeError, match="encode_query"):
         encoder().encode_passages("capex")
 
 
+@needs_fastembed
 def test_parameters_list_what_the_vectors_depend_on(pinned):
     bm25 = encoder(language="french", k=1.5, b=0.5, avg_len=180.0, token_max_length=30)
     assert bm25.parameters == {
@@ -128,6 +144,7 @@ def test_parameters_list_what_the_vectors_depend_on(pinned):
     assert bm25.parameters["k"] == 1.5
 
 
+@needs_fastembed
 def test_token_max_length_drops_longer_words_and_is_validated(pinned):
     assert encoder(token_max_length=5).encode_query("capex revenues") == encoder().encode_query("capex")
     for value in (0, 2.5, True):
@@ -135,6 +152,7 @@ def test_token_max_length_drops_longer_words_and_is_validated(pinned):
             encoder(token_max_length=value)
 
 
+@needs_fastembed
 def test_from_settings_reads_the_sparse_parameters_and_explicit_options_win(pinned):
     settings = Settings(
         sparse_model_revision=REVISION,
@@ -157,6 +175,7 @@ def test_from_settings_reads_the_sparse_parameters_and_explicit_options_win(pinn
     assert (explicit["language"], explicit["avg_len"], explicit["k"]) == ("english", 100.0, 1.5)
 
 
+@needs_fastembed
 def test_bm25_parameters_are_arguments(pinned):
     default = encoder().encode_passages(["capex"])[0].values
     saturated = encoder(k=3.0).encode_passages(["capex"])[0].values
@@ -164,6 +183,7 @@ def test_bm25_parameters_are_arguments(pinned):
     assert default != saturated and default != longer_average
 
 
+@needs_fastembed
 def test_stopwords_and_stemming_follow_the_language(pinned):
     english = encoder()
     assert english.encode_query("the capex") == english.encode_query("capex")
@@ -173,6 +193,7 @@ def test_stopwords_and_stemming_follow_the_language(pinned):
     assert french.encode_query("the capex") != french.encode_query("capex")
 
 
+@needs_fastembed
 def test_encoding_is_deterministic(pinned):
     first, second = encoder(), encoder()
     text = "Capital expenditures were 12.5 billion in fiscal 2025"
@@ -180,12 +201,14 @@ def test_encoding_is_deterministic(pinned):
     assert first.encode_query(text) == second.encode_query(text)
 
 
+@needs_fastembed
 def test_model_directory_is_the_one_of_the_pinned_revision(pinned):
     _, requests = pinned
     encoder(cache_dir="/some/cache")
     assert requests == [("Qdrant/bm25", REVISION, "/some/cache")]
 
 
+@needs_fastembed
 def test_the_default_model_directory_is_the_one_of_fastembed(pinned, monkeypatch):
     _, requests = pinned
     monkeypatch.setenv("FASTEMBED_CACHE_PATH", "/fastembed")
@@ -193,6 +216,7 @@ def test_the_default_model_directory_is_the_one_of_fastembed(pinned, monkeypatch
     assert requests[0][2] == "/fastembed"
 
 
+@needs_fastembed
 def test_a_file_that_is_not_the_pinned_one_is_refused(pinned):
     directory, _ = pinned
     (directory / "english.txt").write_text("the\nof\nand\ncapex\n")
@@ -200,6 +224,7 @@ def test_a_file_that_is_not_the_pinned_one_is_refused(pinned):
         encoder()
 
 
+@needs_fastembed
 def test_every_pinned_file_is_checked_not_only_the_one_of_the_language(pinned):
     directory, _ = pinned
     (directory / "config.json").write_text('{"a": 1}')
@@ -211,6 +236,7 @@ def test_every_pinned_file_is_checked_not_only_the_one_of_the_language(pinned):
         encoder()
 
 
+@needs_fastembed
 def test_a_missing_pinned_file_is_refused(pinned):
     directory, _ = pinned
     (directory / "english.txt").unlink()
@@ -262,6 +288,7 @@ def test_the_pinned_table_holds_the_default_model_and_the_settings_revision():
     assert "config.json" in entry.files and "english.txt" in entry.files
 
 
+@needs_fastembed
 def test_from_settings_reads_model_revision_and_cache(pinned):
     _, requests = pinned
     settings = Settings(sparse_model_revision=REVISION, model_cache="/the/cache")
@@ -271,6 +298,7 @@ def test_from_settings_reads_model_revision_and_cache(pinned):
     assert bm25.encode_query("capex").indices
 
 
+@needs_fastembed
 def test_the_encoder_satisfies_the_protocol(pinned):
     assert isinstance(encoder(), SparseEncoder)
 
