@@ -1,4 +1,4 @@
-"""Search what was ingested: one dense cosine search, narrowed by filters on the payload.
+"""Search what was ingested: a dense cosine search (or a hybrid one), narrowed by filters on the payload.
 
 ``search`` embeds the query, asks Qdrant for the closest chunks that pass the filters and
 returns them as :class:`Hit` objects, best first. The filters are a :class:`SearchFilters`,
@@ -32,6 +32,7 @@ from .store import CollectionLayout, QdrantStore
 __all__ = [
     "DATE_FILTER_MODES",
     "QUERY_NORMALIZATION",
+    "SEARCH_MODES",
     "Hit",
     "SearchError",
     "SearchFilters",
@@ -503,7 +504,7 @@ def search(
     """Return the chunks of ``collection`` closest to ``query``, best first.
 
     The query is embedded with ``embedder.encode_query`` (which adds the query prefix of the
-    model), and Qdrant is asked once for the ``limit`` chunks with the highest cosine
+    model), and, in dense mode, Qdrant is asked once for the ``limit`` chunks with the highest cosine
     similarity among those that pass ``filters``. There may be fewer, or none: a filter value
     that no chunk carries is not an error. Hits come in decreasing ``score``; several chunks
     of one document may be returned, nothing is grouped.
@@ -574,8 +575,10 @@ def search(
     and a BM25 one (``using=layout.sparse``, the vector of ``sparse.encode_query``), each for
     ``candidates`` points (an integer >= 1, default 50), fused on the client by Reciprocal Rank
     Fusion with ``rrf_k`` (an integer >= 1, default 60), and cut to ``limit``: the very rule of
-    :func:`rag_engine.local.hybrid_search`, so Qdrant and the local index rank alike. A query
-    with no BM25 term (an empty sparse vector) sends no BM25 request: the dense order is returned.
+    :func:`rag_engine.local.hybrid_search`, so both fuse by the same rule (the lexical candidate
+    lists may differ: SQLite FTS5 bm25 for the local index, the sparse encoder's BM25 for
+    Qdrant). A query with no BM25 term (an empty sparse vector) sends no BM25 request: the dense
+    order is returned.
     **In hybrid mode ``Hit.score`` is the fused RRF score** (``sum(1 / (rrf_k + rank))``, at most
     ``2 / (rrf_k + 1)``), not a cosine similarity; ``candidates`` below ``limit`` limits the
     number of hits. Both requests use the date bounds as above.
@@ -679,6 +682,8 @@ def search(
             "isolated accents or other marks, which become a space and a combining mark, "
             f"got {query!a}"
         )
+    # The BM25 query is encoded first: an encoder that fails does so before any request.
+    sparse_vector = sparse.encode_query(text) if hybrid and sparse is not None else None
     # Asked before the query is embedded, and only for a search that has a date bound.
     bounded = filters is not None and (filters.date_from is not None or filters.date_to is not None)
     intervals = bounded and _uses_intervals(store, collection, date_mode, refresh, retry)
@@ -701,7 +706,7 @@ def search(
             collection, dense_vector, query_filter=query_filter, limit=candidates, using=layout.dense
         )
     ]
-    sparse_vector = sparse.encode_query(text)
+    assert sparse_vector is not None
     sparse_hits = (
         [
             _hit(point)

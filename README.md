@@ -79,7 +79,7 @@ The package root exposes only `__version__`. Everything else is imported from it
 | `rag_engine.ingest` | `ingest_document`, `IngestResult` |
 | `rag_engine.sections` | `section_points`, `Section`, `SectionPoints`, `SECTION_KINDS` |
 | `rag_engine.spool` | `write_spool`, `read_spool`, `load_spool`, `SpoolError`, `SPOOL_FORMAT`, `SPOOL_REASONS` |
-| `rag_engine.search` | `search`, `SearchFilters`, `Hit`, `SearchError`, `is_searchable`, `QUERY_NORMALIZATION`, `DATE_FILTER_MODES` |
+| `rag_engine.search` | `search`, `SearchFilters`, `Hit`, `SearchError`, `is_searchable`, `QUERY_NORMALIZATION`, `DATE_FILTER_MODES`, `SEARCH_MODES` |
 | `rag_engine.local` | `LocalIndex`, `hybrid_search`, `fts_query`, `collection_name`, `DEFAULT_CANDIDATES`, `DEFAULT_RRF_K`, `DEFAULT_MAX_TERMS`, `DATE_FILTER_MODE`, `LOCAL_KEYS` |
 | `rag_engine.select` | `select_diverse`, `DEFAULT_THRESHOLD`, `ROLES` |
 | `rag_engine.eval` | `load_questions`, `evaluate`, `format_report`, `Question`, `QuestionSet`, `EvalReport`, `QuestionResult`, `RankedDocument`, `NotInCollection`, `Aggregate`, `Means`, `EssentialAggregate`, `EssentialMeans`, `FilterEffect`, `Abstention`, `TopScores`, `EvalError`, `DEFAULT_K`, `DEFAULT_CHUNK_LIMIT`, `DEFAULT_BOOTSTRAP_RESAMPLES`, `DEFAULT_INTERVAL_MIN_DOCUMENTS`, `DEFAULT_SCORE_LEVELS`, `BOOTSTRAP_SEED`, `INTERVAL_LEVEL`, `BEHAVIORS`, `DEFAULT_BEHAVIOR`, `UNFILTERED_SUFFIX`, `UNFILTERED_TAG`, `QUESTION_FIELDS`, `FILTER_FIELDS`, `evaluate_passages`, `span_hit`, `PassageReport`, `PassageResult`, `PassageAbstention` |
@@ -375,7 +375,7 @@ qdrant-client's local mode (`QdrantClient(":memory:")`) keeps no payload index: 
 
 ## Searching
 
-`search` (in `rag_engine.search`, base install) embeds a query, asks Qdrant for the closest chunks that pass the filters, and returns them as `Hit` objects, best first. It is one dense cosine search; several chunks of one document may come back, nothing is grouped.
+`search` (in `rag_engine.search`, base install) embeds a query, asks Qdrant for the closest chunks that pass the filters, and returns them as `Hit` objects, best first. By default it is one dense cosine search (hybrid search: see below); several chunks of one document may come back, nothing is grouped.
 
 Like `ingest_document`, `search` reads no settings and no environment variable. The caller builds everything from `Settings.from_env()` and passes it on, the two limits included: without `limit=settings.search_limit` and `max_limit=settings.search_max_limit`, the limits are the built-in 10 and 50, whatever `RAG_ENGINE_SEARCH_LIMIT` and `RAG_ENGINE_SEARCH_MAX_LIMIT` say. The same goes for `date_filter_mode`, `date_filter_refresh` and `date_filter_retry` (built-in `auto`, 300 and 30 seconds).
 
@@ -485,6 +485,8 @@ With one bound only, the conditions on the other bound are left out. The overlap
 **Query normalisation.** The chunker stores the text of the chunks in Unicode NFKD (accents and other marks as separate characters), and that text is what was embedded. `search` therefore puts the query in NFKD too before embedding it (`normalize_query=True`, the default). For French, German, Spanish or Greek the tokenizer of `intfloat/multilingual-e5-base` gives the same tokens for both forms, so nothing changes. For Japanese (voiced kana), Korean and Vietnamese it does not: typed as usual (NFC), `デフレ脱却` is cut into `デ`, `フレ`, `脱`, `却`, while the stored text was cut into `テ`, `゙`, `フレ`, `脱`, `却`; only the NFKD query gives the tokens of the passages. `normalize_query=False` embeds the query as typed; it is for a collection whose passages were embedded in another form. This is a parameter of `search`, not a setting.
 
 **Errors.** `SearchError` (a `ValueError` and a `RagEngineError`) for a bad argument or filter, raised before anything is embedded or sent. A refused API key is a `QdrantAuthError`. Everything else — an error of the embedder, a missing collection, an unreachable server — reaches the caller unchanged: see "Errors that are not `RagEngineError`" under [Public API](https://github.com/MyOpenFund/rag-engine/blob/main/README.md#public-api). A request waits at most the timeout of the store (`RAG_ENGINE_QDRANT_TIMEOUT`, 60 seconds by default; a search service usually wants less).
+
+**Hybrid search.** On a collection with named vectors (a `CollectionLayout` with a `bm25` sparse vector), `search(..., mode="hybrid", layout=layout, sparse=encoder, candidates=50, rrf_k=60)` sends two requests with the same filters, a dense one (`using=layout.dense`) and a BM25 one (`using=layout.sparse`, the vector of `encoder.encode_query`), each for `candidates` points. It fuses them on the client by Reciprocal Rank Fusion (`sum(1 / (rrf_k + rank))`, ties in dense then sparse order) and keeps `limit` hits: the same rule as `rag_engine.local.hybrid_search`, whose lexical candidates come from SQLite FTS5 instead. **`Hit.score` is then the fused score, not a cosine similarity.** A query with no BM25 term sends no BM25 request and returns the dense order. `mode="hybrid"` without a layout that has a sparse vector, or without an encoder, is a `SearchError`. `mode="dense"` (the default) with a `layout` queries `layout.dense`; without one, the unnamed vector, as before.
 
 **Versions.** Search uses Qdrant's query API: qdrant-client 1.10 or later, and a Qdrant server 1.10 or later.
 

@@ -48,19 +48,19 @@ class Fixed:
 
 
 @pytest.fixture
-def store():
+def store_and_name():
     api_key = os.environ.get("RAG_ENGINE_IT_QDRANT_API_KEY", "").strip() or None
     s = QdrantStore.from_url(QDRANT_URL, api_key)
     name = f"it-hybrid-{uuid.uuid4().hex[:10]}"
-    s.name = name
-    yield s
+    yield s, name
     s.client.delete_collection(name)
     s.client.close()
 
 
-def test_hybrid_ranks_lexical_match_above_dense_miss(store):
+def test_hybrid_ranks_lexical_match_above_dense_miss(store_and_name):
+    store, name = store_and_name
     embedder = FakeEmbedder(SPEC)
-    store.ensure_collection(store.name, SPEC.dim, layout=LAYOUT)
+    store.ensure_collection(name, SPEC.dim, layout=LAYOUT)
     encoder = Encoder()
     rows = [
         (1, "alpha beta", "the question", "A"),  # dense-only
@@ -69,7 +69,7 @@ def test_hybrid_ranks_lexical_match_above_dense_miss(store):
         (4, "capex rose", "the question", "B"),  # both
     ]
     store.upsert(
-        store.name,
+        name,
         [
             models.PointStruct(
                 id=pid,
@@ -82,10 +82,9 @@ def test_hybrid_ranks_lexical_match_above_dense_miss(store):
             for pid, text, dense, code in rows
         ],
     )
-    kw = {"collection": store.name, "store": store, "embedder": Fixed(embedder), "layout": LAYOUT, "limit": 4}
+    kw = {"collection": name, "store": store, "embedder": Fixed(embedder), "layout": LAYOUT, "limit": 4}
     hybrid = search("capex", mode="hybrid", sparse=encoder, **kw)
     ids = [h.point_id for h in hybrid]
-    print("hybrid:", [(h.point_id, round(h.score, 5)) for h in hybrid])
     assert ids[0] == 4
     assert ids.index(2) < ids.index(3)  # a lexical-only match beats a dense miss
     dense = search("capex", mode="dense", **kw)

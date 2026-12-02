@@ -9,13 +9,20 @@ import pytest
 from qdrant_client import models
 
 from rag_engine.embedding import FakeEmbedder, ModelSpec
-from rag_engine.local import _fuse
+from rag_engine.local import _fuse, _Row
 from rag_engine.search import Hit, SearchError, SearchFilters, _rrf_fuse, search
 from rag_engine.store import CollectionLayout, QdrantStore
 
 SPEC = ModelSpec(name="fake", dim=8, passage_prefix="passage: ", query_prefix="query: ")
 LAYOUT = CollectionLayout()
 COLLECTION = "hy"
+
+
+def _hit(i):
+    return Hit(
+        text="x", score=0.0, doc_id=None, title=None, date=None, source_code=None, doc_type=None,
+        language=None, page=None, chunk_number=None, corpus=None, point_id=i, payload={},
+    )  # fmt: skip
 
 
 class WordEncoder:
@@ -97,17 +104,8 @@ def test_hybrid_matches_localindex_fusion():
     assert dict(ranked) == pytest.approx(expected)
     assert [i for i, _ in ranked] == [3, 5, 7, 9]  # 3 > 5 (higher sum), then ties
     # LocalIndex fuses through the same function
-    from rag_engine.local import _Row
-
     rows = [_Row(doc_id="d", chunk_id=i, text="t", context=None, payload={}) for i in (3, 7, 5)]
     assert [(h.point_id, h.score) for h in _fuse(dense, rows, 60)] == ranked
-
-
-def _hit(i):
-    return Hit(
-        text="x", score=0.0, doc_id=None, title=None, date=None, source_code=None, doc_type=None,
-        language=None, page=None, chunk_number=None, corpus=None, point_id=i, payload={},
-    )  # fmt: skip
 
 
 def test_ties_keep_dense_order_then_sparse_order():
@@ -213,3 +211,68 @@ def test_single_layout_search_unchanged(store, embedder):
     assert "using" not in calls[0] and isinstance(calls[0]["query"], list)
     assert len(hits) == 3 and hits == sorted(hits, key=lambda h: -h.score)
     assert "dense_rank" not in hits[0].to_dict()
+
+
+def test_sparse_only_hit_carries_its_payload_and_text(store, embedder):
+    _load(store, embedder, ROWS)
+    hits = search(
+        "capex", collection=COLLECTION, store=store, embedder=QueryEmbedder(embedder), layout=LAYOUT,
+        mode="hybrid", sparse=WordEncoder(), limit=4, candidates=2,
+    )  # fmt: skip
+    (lexical_only,) = [h for h in hits if h.point_id == 2]  # not among the 2 dense candidates
+    assert lexical_only.text == "capex guidance"
+    assert (
+        lexical_only.doc_id == "d2" and lexical_only.source_code == "B" and lexical_only.date == "2021-01-01"
+    )
+    assert lexical_only.payload["text"] == "capex guidance"
+
+
+def test_a_hit_of_both_lists_appears_once(store, embedder):
+    _load(store, embedder, ROWS)
+    hits = search(
+        "capex", collection=COLLECTION, store=store, embedder=QueryEmbedder(embedder), layout=LAYOUT,
+        mode="hybrid", sparse=WordEncoder(), limit=10,
+    )  # fmt: skip
+    ids = [h.point_id for h in hits]
+    assert len(ids) == len(set(ids)) == 4
+
+
+def test_both_requests_get_the_same_filter(store, embedder):
+    _load(store, embedder, ROWS)
+    seen = []
+    real = store.query
+    store.query = lambda *a, **k: seen.append((k["using"], k["query_filter"], k["limit"])) or real(*a, **k)
+    filters = SearchFilters(source_codes=["A"], date_from=datetime.date(2020, 1, 1))
+    search(
+        "capex", collection=COLLECTION, store=store, embedder=QueryEmbedder(embedder), layout=LAYOUT,
+        mode="hybrid", sparse=WordEncoder(), filters=filters, limit=3, candidates=7,
+    )  # fmt: skip
+    assert [u for u, _, _ in seen] == ["dense", "bm25"]
+    assert seen[0][1] is not None and seen[0][1] == seen[1][1]
+    assert [n for _, _, n in seen] == [7, 7]
+
+
+def test_dense_mode_with_a_layout_uses_the_dense_vector(store, embedder):
+    _load(store, embedder, ROWS)
+    seen = []
+    real = store.query
+    store.query = lambda *a, **k: seen.append(k["using"]) or real(*a, **k)
+    hits = search(
+        "capex", collection=COLLECTION, store=store, embedder=QueryEmbedder(embedder), layout=LAYOUT, limit=2
+    )
+    assert seen == [LAYOUT.dense] and len(hits) == 2
+    assert hits[0].score == pytest.approx(1.0)  # cosine, not RRF
+
+
+def test_the_sparse_query_is_encoded_before_any_request(store, embedder):
+    class Broken(WordEncoder):
+        def encode_query(self, text):
+            raise RuntimeError("encoder down")
+
+    store.query = lambda *a, **k: pytest.fail("a request was sent")
+    store.uses_date_intervals = lambda *a, **k: pytest.fail("the collection was read")
+    with pytest.raises(RuntimeError, match="encoder down"):
+        search(
+            "capex", collection=COLLECTION, store=store, embedder=embedder, layout=LAYOUT, mode="hybrid",
+            sparse=Broken(), filters=SearchFilters(date_from=datetime.date(2020, 1, 1)),
+        )  # fmt: skip

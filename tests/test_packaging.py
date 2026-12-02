@@ -286,6 +286,7 @@ PUBLIC_NAMES = {
     "rag_engine.search": {
         "DATE_FILTER_MODES",
         "QUERY_NORMALIZATION",
+        "SEARCH_MODES",
         "Hit",
         "SearchError",
         "SearchFilters",
