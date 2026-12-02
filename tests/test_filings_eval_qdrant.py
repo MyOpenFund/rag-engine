@@ -213,6 +213,16 @@ def test_a_mapped_filing_absent_from_the_collection_is_refused(monkeypatch, tmp_
     assert store.queries == []
 
 
+def test_an_unexpected_error_keeps_its_traceback(monkeypatch, tmp_path):
+    # Only input refusals become one line and exit 2: a bug raising a plain ValueError propagates.
+    class Broken(FakeStore):
+        def check_collection(self, *args, **kwargs):
+            raise ValueError("internal bug")
+
+    with pytest.raises(ValueError, match="internal bug"):
+        _run(monkeypatch, tmp_path, Broken(ALL_HIT))
+
+
 def test_doc_id_map_refuses_duplicate_keys(tmp_path):
     module = _script()
     path = tmp_path / "dup.json"

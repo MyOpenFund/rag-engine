@@ -122,6 +122,14 @@ GATE_REFERENCE_K = 10
 DEFAULT_GATE_REFERENCE_SHA256 = "ada062c38036"
 #: The exit code of a refused run (bad map, absent filing, missing collection): one line on stderr.
 REFUSED = 2
+
+
+class EvalInputError(ValueError):
+    """An input this script refuses (question file, filings, doc-id map, collection contents,
+    options). ``--qdrant-collection`` turns it into one stderr line and :data:`REFUSED`; any other
+    exception, a bug included, keeps its traceback."""
+
+
 #: The doc_id a hit of a production document outside the map is scored under: never an eval id.
 UNMAPPED_PREFIX = "unmapped:"
 
@@ -189,17 +197,17 @@ def load_filings(directory: str | Path) -> list[Filing]:
     for path in sorted(root.glob("*.md")):
         sidecar = path.with_suffix(".json")
         if not sidecar.is_file():
-            raise ValueError(f"{path}: no sidecar {sidecar.name} (company or title, form, date)")
+            raise EvalInputError(f"{path}: no sidecar {sidecar.name} (company or title, form, date)")
         meta = json.loads(sidecar.read_text(encoding="utf-8"))
         missing = [key for key in ("form", "date") if not isinstance(meta.get(key), str)]
         if missing:
-            raise ValueError(f"{sidecar}: missing or not a string: {', '.join(missing)}")
+            raise EvalInputError(f"{sidecar}: missing or not a string: {', '.join(missing)}")
         title = _title(sidecar, meta)
         text = path.read_text(encoding="utf-8")
         sections = _sections(sidecar, meta, len(text))
         filings.append(Filing(path.stem, text, title, meta["form"], meta["date"], sections))
     if not filings:
-        raise ValueError(f"{root}: no Markdown filing")
+        raise EvalInputError(f"{root}: no Markdown filing")
     return filings
 
 
@@ -208,11 +216,11 @@ def _title(sidecar: Path, meta: dict[str, Any]) -> str:
     if not isinstance(company, str):
         if isinstance(title, str):
             return title
-        raise ValueError(f"{sidecar}: missing or not a string: title or company")
+        raise EvalInputError(f"{sidecar}: missing or not a string: title or company")
     report_date = meta.get("report_date") if isinstance(meta.get("report_date"), str) else None
     built = filing_title(company, meta["form"], report_date, meta["date"])
     if title is not None and title != built:
-        raise ValueError(f"{sidecar}: title {title!r} is not the MCP title {built!r} of its company")
+        raise EvalInputError(f"{sidecar}: title {title!r} is not the MCP title {built!r} of its company")
     return built
 
 
@@ -221,7 +229,7 @@ def _sections(sidecar: Path, meta: dict[str, Any], length: int) -> tuple[tuple[s
     if raw is None:
         return None
     if not isinstance(raw, list):
-        raise ValueError(f"{sidecar}: 'sections' must be a list of {{name, start, end}}")  # noqa: TRY004
+        raise EvalInputError(f"{sidecar}: 'sections' must be a list of {{name, start, end}}")
     out = []
     for item in raw:
         ok = (
@@ -230,7 +238,7 @@ def _sections(sidecar: Path, meta: dict[str, Any], length: int) -> tuple[tuple[s
             and all(type(item.get(key)) is int for key in ("start", "end"))
         )
         if not ok or not 0 <= item["start"] <= item["end"] <= length:
-            raise ValueError(f"{sidecar}: bad section {item!r} (name, 0 <= start <= end <= {length})")
+            raise EvalInputError(f"{sidecar}: bad section {item!r} (name, 0 <= start <= end <= {length})")
         out.append((item["name"], item["start"], item["end"]))
     return tuple(out)
 
@@ -262,7 +270,7 @@ def filing_chunks(filing: Filing, *, options: ChunkingOptions, tokenizer: Any, c
     if cut == "document":
         return chunk_markdown(filing.text, options=options, title=filing.title, tokenizer=tokenizer)
     if filing.sections is None:
-        raise ValueError(f"{filing.doc_id}: --cuts section needs 'sections' in the sidecar")
+        raise EvalInputError(f"{filing.doc_id}: --cuts section needs 'sections' in the sidecar")
     chunks: list[Chunk] = []
     for _, piece in section_pieces(filing.text, filing.sections):
         chunks.extend(chunk_markdown(piece, options=options, title=filing.title, tokenizer=tokenizer))
@@ -373,19 +381,21 @@ def check_inputs(
     """
     unknown = [p for p in profiles if p not in PROFILES]
     if unknown:
-        raise ValueError(f"unknown chunking profile {', '.join(unknown)} (known: {', '.join(PROFILES)})")
+        raise EvalInputError(f"unknown chunking profile {', '.join(unknown)} (known: {', '.join(PROFILES)})")
     bad_cuts = [c for c in cuts if c not in CUTS]
     if bad_cuts or not cuts:
-        raise ValueError(f"unknown or no cut {', '.join(bad_cuts)} (known: {', '.join(CUTS)})")
+        raise EvalInputError(f"unknown or no cut {', '.join(bad_cuts)} (known: {', '.join(CUTS)})")
     if "section" in cuts and filings is not None:
         bare_filings = [f.doc_id for f in filings if f.sections is None]
         if bare_filings:
-            raise ValueError(f"--cuts section: no 'sections' in the sidecar of {', '.join(bare_filings[:5])}")
+            raise EvalInputError(
+                f"--cuts section: no 'sections' in the sidecar of {', '.join(bare_filings[:5])}"
+            )
     if not isinstance(k, int) or k < MIN_K:
-        raise ValueError(f"k must be an integer >= {MIN_K} (the table reads hit@10), got {k!r}")
+        raise EvalInputError(f"k must be an integer >= {MIN_K} (the table reads hit@10), got {k!r}")
     bare = [q.id for q in questions if q.expected_behavior != "abstain" and not q.expected_spans]
     if bare:
-        raise ValueError(
+        raise EvalInputError(
             f"questions without expected_spans: {', '.join(bare[:5])}{' ...' if len(bare) > 5 else ''}"
         )
 
@@ -470,7 +480,7 @@ def without_tags(questions: Sequence[Question], tags: Sequence[str]) -> list[Que
     unwanted = set(tags)
     kept = [question for question in questions if not unwanted & set(question.tags)]
     if not any(question.expected_behavior != "abstain" for question in kept):
-        raise ValueError(f"--exclude-tag {','.join(tags)}: no answering question left")
+        raise EvalInputError(f"--exclude-tag {','.join(tags)}: no answering question left")
     return kept
 
 
@@ -626,24 +636,24 @@ def load_doc_id_map(path: str | Path) -> dict[str, str]:
         keys = [key for key, _ in pairs]
         twice = sorted({key for key in keys if keys.count(key) > 1})
         if twice:
-            raise ValueError(f"{path}: key {', '.join(twice)} written twice")
+            raise EvalInputError(f"{path}: key {', '.join(twice)} written twice")
         return dict(pairs)
 
     mapping = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique)
     if not isinstance(mapping, dict) or not mapping:
-        raise ValueError(f"{path}: the doc-id map must be a non-empty JSON object (eval id -> doc_id)")
+        raise EvalInputError(f"{path}: the doc-id map must be a non-empty JSON object (eval id -> doc_id)")
     nulls = sorted(key for key, value in mapping.items() if value is None)
     if nulls:
-        raise ValueError(
+        raise EvalInputError(
             f"{path}: null production doc_id for {', '.join(nulls)}: fill the map (the pilot does) "
             "before scoring against Qdrant"
         )
     bad = [(k, v) for k, v in mapping.items() if not k.strip() or not isinstance(v, str) or not v.strip()]
     if bad:
-        raise ValueError(f"{path}: not a non-blank string: {bad[:5]!r}")
+        raise EvalInputError(f"{path}: not a non-blank string: {bad[:5]!r}")
     shared = sorted({v for v in mapping.values() if list(mapping.values()).count(v) > 1})
     if shared:
-        raise ValueError(f"{path}: production doc_id mapped from two eval ids: {', '.join(shared)}")
+        raise EvalInputError(f"{path}: production doc_id mapped from two eval ids: {', '.join(shared)}")
     return dict(mapping)
 
 
@@ -652,7 +662,7 @@ def check_doc_id_map(mapping: dict[str, str], questions: Sequence[Question]) -> 
     expected = {doc_id for question in questions for doc_id in question.expected_doc_ids or ()}
     missing = sorted(expected - set(mapping))
     if missing:
-        raise ValueError(f"the doc-id map has no entry for {', '.join(missing)}")
+        raise EvalInputError(f"the doc-id map has no entry for {', '.join(missing)}")
 
 
 def check_present(store: Any, collection: str, mapping: dict[str, str]) -> None:
@@ -662,7 +672,7 @@ def check_present(store: Any, collection: str, mapping: dict[str, str]) -> None:
     found = store.existing_doc_ids(collection, sorted(set(mapping.values())))
     absent = [f"{eval_id} -> {doc_id}" for eval_id, doc_id in sorted(mapping.items()) if doc_id not in found]
     if absent:
-        raise ValueError(f"{collection}: no point of {len(absent)} mapped filing(s): {', '.join(absent)}")
+        raise EvalInputError(f"{collection}: no point of {len(absent)} mapped filing(s): {', '.join(absent)}")
 
 
 def filing_facts(store: Any, collection: str, mapping: dict[str, str]) -> dict[str, FilingFacts]:
@@ -684,11 +694,11 @@ def filing_facts(store: Any, collection: str, mapping: dict[str, str]) -> dict[s
             with_vectors=False,
         )
         if not points:
-            raise ValueError(f"{collection}: no point of doc_id {doc_id!r} (eval id {eval_id!r})")
+            raise EvalInputError(f"{collection}: no point of doc_id {doc_id!r} (eval id {eval_id!r})")
         payload = points[0].payload or {}
         cik, date = payload.get("entity_value"), payload.get("date")
         if not isinstance(cik, str) or not cik.strip():
-            raise ValueError(
+            raise EvalInputError(
                 f"{collection}: doc_id {doc_id!r}: entity_value {cik!r} is not a non-blank string (a CIK)"
             )
         try:
@@ -696,7 +706,9 @@ def filing_facts(store: Any, collection: str, mapping: dict[str, str]) -> dict[s
         except ValueError:
             year = None
         if year is None or not isinstance(date, str) or len(date) < 10:
-            raise ValueError(f"{collection}: doc_id {doc_id!r}: date {date!r} is not a YYYY-MM-DD filing day")
+            raise EvalInputError(
+                f"{collection}: doc_id {doc_id!r}: date {date!r} is not a YYYY-MM-DD filing day"
+            )
         facts[eval_id] = FilingFacts(cik=cik, year=year)
     return facts
 
@@ -710,7 +722,7 @@ def question_filters(question: Question, kind: str, facts: dict[str, FilingFacts
     years therefore admits the years between). The question's own filters are kept otherwise; a
     question without expected filings (an abstention) is searched with its own filters only."""
     if kind not in FILTER_KINDS:
-        raise ValueError(f"unknown filters {kind!r} (known: {', '.join(FILTER_KINDS)})")
+        raise EvalInputError(f"unknown filters {kind!r} (known: {', '.join(FILTER_KINDS)})")
     if kind == "none" or not question.expected_doc_ids:  # an abstention names no filing
         return question.filters
     filings = [facts[doc_id] for doc_id in question.expected_doc_ids]
@@ -886,7 +898,7 @@ def main_qdrant(args: argparse.Namespace, p: argparse.ArgumentParser) -> int:
     prints one line on stderr and exits :data:`REFUSED`."""
     try:
         return _main_qdrant(args, p)
-    except (ValueError, RagEngineError) as exc:
+    except (EvalInputError, RagEngineError) as exc:
         message = " ".join(str(exc).split())
         print(f"filings_eval.py: refused: {type(exc).__name__}: {message}", file=sys.stderr)
         return REFUSED
