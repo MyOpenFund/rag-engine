@@ -13,7 +13,9 @@ and `search` without `mode` behave as in 0.2.1.
 ### Compatibility
 
 - **v1 is unchanged**: `ChunkingOptions()` and every v1 golden are byte-identical; point ids stay
-  `point_id(doc_id, page, chunk_index)`.
+  `point_id(doc_id, page, chunk_index)`. One exception, a fix that applies to both profiles: a document
+  whose YAML header follows a BOM or ends its lines in CRLF is cut differently on re-ingestion (see
+  *A BOM or CRLF YAML header* below).
 - `SearchFilters` gains `entity_values` (last field, default `None`): existing filters, question files and
   positional construction are unchanged.
 - `RESERVED_KEYS` gains `context`, `section` and `section_kind`: `set_payload` refuses them.

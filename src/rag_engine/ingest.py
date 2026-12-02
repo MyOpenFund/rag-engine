@@ -22,12 +22,12 @@ from typing import TYPE_CHECKING, Any
 from qdrant_client import models
 
 from .chunking import ChunkingOptions, check_ocr_languages, chunk_file
-
-if TYPE_CHECKING:
-    from chunknorris.chunkers.markdown_chunker import SupportsEncode
 from .embedding import Embedder
 from .schema import build_payload, page_for_id, point_id
 from .store import QdrantStore
+
+if TYPE_CHECKING:
+    from chunknorris.chunkers.markdown_chunker import SupportsEncode
 
 __all__ = ["IngestResult", "ingest_document"]
 
