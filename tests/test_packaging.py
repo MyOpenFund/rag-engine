@@ -191,7 +191,7 @@ PUBLIC_NAMES = {
     "rag_engine": {"__version__"},
     "rag_engine.errors": {"RagEngineError"},
     "rag_engine.coverage": {"CoverageError", "missing_lines"},
-    "rag_engine.sections": {"Section", "SectionPoints", "section_points"},
+    "rag_engine.sections": {"SECTION_KINDS", "Section", "SectionPoints", "section_points"},
     "rag_engine.config": {
         "BACKENDS",
         "DATE_FILTER_MODES",

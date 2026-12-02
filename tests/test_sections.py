@@ -3,7 +3,9 @@
 Offline: a fake word tokenizer, ``FakeEmbedder`` and a fake sparse encoder.
 """
 
+import datetime
 import importlib.util
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -14,7 +16,7 @@ from rag_engine.chunking import Chunk, ChunkingOptions
 from rag_engine.coverage import CoverageError
 from rag_engine.embedding import FakeEmbedder, ModelSpec
 from rag_engine.schema import RESERVED_KEYS, point_id
-from rag_engine.sections import Section, SectionPoints, section_points
+from rag_engine.sections import SECTION_KINDS, Section, SectionPoints, section_points
 
 pytestmark = pytest.mark.skipif(
     importlib.util.find_spec("chunknorris") is None, reason="needs the ingest extra"
@@ -89,10 +91,11 @@ def _run(markdown=MARKDOWN, sections=SECTIONS, *, embedder=None, sparse="fake", 
     embedder = embedder if embedder is not None else FakeEmbedder(SPEC)
     sparse = FakeSparse() if sparse == "fake" else sparse
     kwargs.setdefault("ingestion_date", WHEN)
+    kwargs.setdefault("options", ChunkingOptions.v2())
     return section_points(
         markdown, sections, DOC_ID, metadata,
         title=TITLE, filename="contoso-10k-2025.md", embedder=embedder, sparse=sparse,
-        options=ChunkingOptions.v2(), tokenizer=FakeTokenizer(), **kwargs,
+        tokenizer=FakeTokenizer(), **kwargs,
     )
 
 
@@ -224,7 +227,8 @@ def test_sections_must_tile_the_markdown(sections):
 def test_ingestion_date_defaults_to_now_once():
     result = _run(ingestion_date=None)
     dates = {p["ingestion_date"] for p in result.payloads}
-    assert len(dates) == 1 and dates.pop()[:4].isdigit()
+    assert len(dates) == 1
+    assert isinstance(datetime.datetime.fromisoformat(dates.pop()), datetime.datetime)
 
 
 @pytest.mark.parametrize("bad", [-1, True, 1.5])
@@ -238,3 +242,61 @@ def test_sections_must_be_section_objects_with_integer_offsets():
         _run(sections=[(s.name, s.kind, s.start, s.end) for s in SECTIONS])
     with pytest.raises(TypeError, match="non-integer offsets"):
         _run(sections=[Section("all", "other", 0, float(len(MARKDOWN)))])
+
+
+ITEM4 = "Item 4. Mine Safety Disclosures — Not applicable.\n\n"
+WITH_ITEM4 = _tile(("Item 1", "item", ITEM1), ("Item 4", "item", ITEM4), ("Item 7", "item", ITEM7))
+PRODUCTION = replace(ChunkingOptions.v2(), min_chunk_word_count=0)  # what the orchestrator passes
+
+
+def test_production_profile_keeps_a_one_line_section():
+    result = _run(ITEM1 + ITEM4 + ITEM7, WITH_ITEM4, options=PRODUCTION)
+    item4 = [p for p in result.payloads if p["section"] == "Item 4"]
+    assert len(item4) == 1 and "Not applicable" in item4[0]["text"]
+    assert result.coverage["missing"] == 0
+    assert [p["section"] for p in result.payloads] == ["Item 1", "Item 4", "Item 7"]
+
+
+def test_plain_v2_refuses_a_one_line_section():
+    """Why the production profile exists: v2 drops chunks under 15 words, and the gate refuses."""
+    embedder = FakeEmbedder(SPEC)
+    with pytest.raises(CoverageError) as raised:
+        _run(ITEM1 + ITEM4 + ITEM7, WITH_ITEM4, embedder=embedder)
+    assert raised.value.section == "Item 4" and embedder.calls == []
+
+
+def test_section_kinds():
+    assert SECTION_KINDS == ("item", "exhibit", "other")
+
+
+@pytest.mark.parametrize(
+    ("section", "match"),
+    [
+        (Section("Item 1", "part", 0, len(MARKDOWN)), "kind"),
+        (Section("  ", "item", 0, len(MARKDOWN)), "name"),
+        (Section(None, "item", 0, len(MARKDOWN)), "name"),
+    ],
+)
+def test_section_name_and_kind_are_checked(section, match):
+    with pytest.raises(ValueError, match=match) as raised:
+        _run(sections=[section])
+    assert DOC_ID in str(raised.value)
+
+
+def test_zero_length_sections_at_a_shared_offset_in_any_order():
+    split = SECTIONS[1].start
+    marker = Section("Item 1A", "item", split, split)
+    forward = [SECTIONS[0], marker, *SECTIONS[1:]]
+    backward = [SECTIONS[1], marker, SECTIONS[0], *SECTIONS[2:]]
+    for given in (forward, backward):
+        result = _run(sections=given)
+        assert result.coverage["empty_sections"] == ["Item 1A"]
+        assert [p["section"] for p in result.payloads] == ["front", "Item 1", "Item 7", "EX-31"]
+
+
+def test_section_without_any_chunk_is_reported_empty():
+    rule = "---\n\n12\n\n"  # not blank, but no line a chunk must hold
+    sections = _tile(("Item 1", "item", ITEM1), ("Part II", "other", rule), ("Item 7", "item", ITEM7))
+    result = _run(ITEM1 + rule + ITEM7, sections)
+    assert result.coverage["empty_sections"] == ["Part II"]
+    assert [p["section"] for p in result.payloads] == ["Item 1", "Item 7"]

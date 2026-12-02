@@ -12,6 +12,11 @@ a section must be held by one of its chunks (:func:`rag_engine.coverage.missing_
 that loses more than ``max_missing_lines`` lines refuses the whole filing with a
 :class:`~rag_engine.coverage.CoverageError`, before anything is embedded, so nothing of a filing
 the chunker damaged is ever written.
+
+**Company filings need a chunking profile with** ``min_chunk_word_count=0``
+(``dataclasses.replace(ChunkingOptions.v2(), min_chunk_word_count=0)``): otherwise ChunkNorris
+drops every chunk under 15 words, and a short section ("Item 4. Mine Safety Disclosures — Not
+applicable.") is refused by the coverage gate, and the filing with it.
 """
 
 from __future__ import annotations
@@ -33,7 +38,10 @@ from .sparse import SparseEncoder
 if TYPE_CHECKING:
     from chunknorris.chunkers.markdown_chunker import SupportsEncode
 
-__all__ = ["Section", "SectionPoints", "section_points"]
+__all__ = ["SECTION_KINDS", "Section", "SectionPoints", "section_points"]
+
+#: The kinds of section the company-corpus sidecar writes: an Item of the form, an exhibit, anything else.
+SECTION_KINDS: tuple[str, ...] = ("item", "exhibit", "other")
 
 
 @dataclass(frozen=True)
@@ -76,14 +84,27 @@ class SectionPoints:
 
 
 def _check_tiling(markdown: str, sections: Sequence[Section], doc_id: str) -> list[Section]:
-    """``sections`` sorted by start; ``ValueError`` unless they tile ``markdown`` exactly."""
+    """``sections`` sorted by (start, end); ``ValueError`` unless each has a name and a kind of
+    :data:`SECTION_KINDS` and together they tile ``markdown`` exactly."""
     for section in sections:
         if not isinstance(section, Section):
             raise TypeError(f"sections must hold Section objects, got {type(section).__name__} "
                             f"(document {doc_id!r})")
         if any(isinstance(v, bool) or not isinstance(v, int) for v in (section.start, section.end)):
             raise TypeError(f"section {section.name!r} has non-integer offsets (document {doc_id!r})")
-    ordered = sorted(sections, key=lambda section: section.start)
+        if not isinstance(section.name, str) or not section.name.strip():
+            raise ValueError(
+                f"section [{section.start}, {section.end}) has no name, got {section.name!r} "
+                f"(document {doc_id!r})"
+            )
+        if section.kind not in SECTION_KINDS:
+            raise ValueError(
+                f"section {section.name!r} has kind {section.kind!r}, not one of "
+                f"{', '.join(SECTION_KINDS)} (document {doc_id!r})"
+            )
+    # By (start, end): a zero-length section sharing its offset with the next one comes first,
+    # whatever the order given.
+    ordered = sorted(sections, key=lambda section: (section.start, section.end))
     if not ordered:
         if markdown:
             raise ValueError(f"no section given for a non-empty Markdown (document {doc_id!r})")
@@ -122,18 +143,21 @@ def section_points(
 ) -> SectionPoints:
     """Chunk, check and embed one filing; return its points, or raise and embed nothing.
 
-    - ``sections`` must tile ``markdown`` (sorted by start, the first at 0, each starting where
-      the previous one ends, the last ending at ``len(markdown)``): ``ValueError`` naming
-      ``doc_id`` otherwise. They are taken in document order, whatever the order given.
+    - Each section needs a non-blank ``name`` and a ``kind`` of :data:`SECTION_KINDS`, and
+      together they must tile ``markdown`` (sorted by ``(start, end)``, the first at 0, each
+      starting where the previous one ends, the last ending at ``len(markdown)``): ``ValueError``
+      naming ``doc_id`` otherwise. They are taken in document order, whatever the order given.
     - A section for which ``skip_section`` is true is left out (``coverage["skipped_sections"]``):
       not chunked, not checked, never embedded.
-    - A kept section whose text is blank gives no chunk and is not a coverage failure
-      (``coverage["empty_sections"]``).
+    - A kept section whose text is blank, or which gives no chunk and loses no line (rules, page
+      numbers), is not a coverage failure: it is reported in ``coverage["empty_sections"]``.
     - Every other kept section is chunked alone, ``chunk_markdown(text, options=options,
       title=title, tokenizer=tokenizer)``, and checked with ``missing_lines``. More than
       ``max_missing_lines`` lines held by no chunk (default 0: the ``coverage_max_missing_lines``
       setting) raises :class:`~rag_engine.coverage.CoverageError` with the section's name and
       ``doc_id``. All sections are checked **before any embedder call**, dense or sparse.
+      Company filings need ``options`` with ``min_chunk_word_count=0``; under plain v2 a section
+      of fewer than 15 words gives no chunk and is refused here.
     - Chunk numbers run 0..n-1 over the kept sections in order; the id of chunk ``n`` is
       ``point_id(doc_id, 0, n)`` (a Markdown filing has no pages).
     - The payload is ``build_payload(doc_id, metadata, filename=filename, chunk_number=n,
@@ -181,6 +205,8 @@ def section_points(
             raise CoverageError(lost, section=section.name, doc_id=doc_id)
         lines += len(dict.fromkeys(_lines(text)))
         missing += len(lost)
+        if not chunks:  # nothing a chunk must hold (rules, page numbers): no point, no failure
+            empty.append(section.name)
         kept.extend((section, chunk) for chunk in chunks)
 
     texts = [chunk.embedded_text for _, chunk in kept]
