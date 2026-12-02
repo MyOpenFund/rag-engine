@@ -159,7 +159,12 @@ def test_company_indexes_usable_with_ensure_payload_indexes(store):
     assert {k for k, v in kinds.items() if v == "keyword"} == {
         "doc_id", "entity_value", "doc_type", "sec_form", "section", "section_kind", "language",
     }  # fmt: skip
-    assert {k for k, v in kinds.items() if v == "datetime"} == {"date", "date_start", "date_end", "accepted_at"}
+    assert {k for k, v in kinds.items() if v == "datetime"} == {
+        "date",
+        "date_start",
+        "date_end",
+        "accepted_at",
+    }
     assert {k for k, v in kinds.items() if v == "integer"} == {"year"}
     store.ensure_collection("hy", DIM, layout=CollectionLayout())
     # Local mode keeps no payload indexes, so only the first call is observable.
