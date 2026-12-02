@@ -303,14 +303,54 @@ def test_identity_checked_at_load(tmp_path, store):
         load_spool(path, store=store, collection="c", layout=layout, expected={"nope": 1})
 
 
-def test_payload_of_another_document_refused(tmp_path):
-    path = tmp_path / "pd.npz"
+def test_payload_of_another_document_refused_at_write(tmp_path):
     points = _points()
     points.payloads[1] = {**points.payloads[1], "doc_id": "intruder"}
-    _write(path, points)
+    with pytest.raises(ValueError, match="document"):
+        _write(tmp_path / "pd.npz", points)
+    assert not list(tmp_path.iterdir())
+
+
+def test_payload_of_another_document_refused_at_read(tmp_path):
+    path = tmp_path / "pd.npz"
+    _write(path)
+    with np.load(path, allow_pickle=False) as npz:
+        meta = json.loads(bytes(npz["meta"]).decode("utf-8"))
+    meta["payloads"][1]["doc_id"] = "intruder"
+    _rewrite(path, meta=np.frombuffer(json.dumps(meta).encode(), dtype=np.uint8))
     with pytest.raises(SpoolError) as info:
         read_spool(path)
     assert info.value.reason == "inconsistent"
+
+
+def test_write_refuses_what_read_would_refuse(tmp_path):
+    def bad_ids(p):
+        p.ids[1] = -5
+
+    def bad_dense(p):
+        p.dense[0, 0] = np.nan
+
+    def bad_value(p):
+        p.sparse[0] = models.SparseVector(indices=[1], values=[float("inf")])
+
+    def repeated(p):
+        p.sparse[0] = models.SparseVector(indices=[2, 2], values=[1.0, 1.0])
+
+    for mutate in (bad_ids, bad_dense, bad_value, repeated):
+        points = _points()
+        mutate(points)
+        with pytest.raises(ValueError):
+            _write(tmp_path / "x.npz", points)
+    assert not list(tmp_path.iterdir())
+
+
+def test_empty_dense_of_another_width_refused(tmp_path):
+    zero = np.zeros((0, 3), dtype=np.float32)
+    empty = SectionPoints(ids=[], dense=zero, sparse=[], payloads=[], coverage={})
+    with pytest.raises(ValueError, match="dimension"):
+        write_spool(tmp_path / "e.npz", empty, **KW, dim=DIM)
+    write_spool(tmp_path / "e.npz", empty, **KW)  # width from the array itself
+    assert read_spool(tmp_path / "e.npz")[1]["layout"]["dim"] == 3
 
 
 def test_wrong_dtype_meta_is_inconsistent(tmp_path):

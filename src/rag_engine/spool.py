@@ -53,6 +53,36 @@ _IDENTITY_KEYS = ("doc_id", "model", "model_revision", "chunking", "sparse_param
 _ARRAYS = ("ids", "dense", "sparse_offsets", "sparse_indices", "sparse_values", "meta")
 
 
+def _content_problem(
+    doc_id: Any,
+    ids: np.ndarray,
+    dense: np.ndarray,
+    payloads: list[Any],
+    offsets: np.ndarray,
+    indices: np.ndarray,
+    values: np.ndarray,
+) -> str | None:
+    """What is wrong with the *values* of a spool, or None; shared by write and read so they agree.
+
+    Checks that every payload belongs to ``doc_id``, that ids are >= 0, that dense and sparse
+    values are finite and that no sparse vector repeats an index (``offsets`` may be empty).
+    """
+    wrong = [i for i, p in enumerate(payloads) if not isinstance(p, dict) or p.get("doc_id") != doc_id]
+    if wrong:
+        return f"payload(s) {wrong[:3]} do not belong to the document {doc_id!r}"
+    if len(ids) and int(ids.min()) < 0:
+        return "negative point id"
+    if not np.isfinite(dense).all() or not np.isfinite(values).all():
+        return "non-finite value in dense or sparse_values"
+    if len(offsets):
+        bounds = offsets.tolist()
+        idx = indices.tolist()
+        for a, b in pairwise(bounds):
+            if len(set(idx[a:b])) != b - a:
+                return "a sparse vector repeats an index"
+    return None
+
+
 class SpoolError(RagEngineError):
     """A spool file is damaged, of an unknown format, or does not fit its target collection.
 
@@ -89,7 +119,10 @@ def write_spool(
     vector names the spool is meant for, **never inferred from the data**: with a sparse name in
     the layout, ``points.sparse`` must hold one vector per point (an empty filing included); with
     ``sparse=None`` it must be empty, else ``ValueError``. ``dim`` is the dense dimension; it is
-    needed only when it cannot be read from ``points.dense`` (a filing with no chunk).
+    needed only when it cannot be read from ``points.dense`` (a filing with no chunk);
+    a 2-D dense of another width is a ``ValueError``.
+    What :func:`read_spool` would refuse (a payload of another ``doc_id``, a negative id, a
+    non-finite value, a repeated sparse index) is a ``ValueError`` here, and nothing is written.
     ``compress=True`` deflates the arrays (smaller file, slower write); the default stores them as is.
 
     Durable: the bytes go to ``<path>.tmp``, which is flushed and ``fsync``ed, then
@@ -100,11 +133,10 @@ def write_spool(
     layout = layout or CollectionLayout()
     n = len(points.ids)
     dense = np.asarray(points.dense, dtype=np.float32)
-    if n == 0 and dense.size == 0:
-        width = dim if dim is not None else (dense.shape[1] if dense.ndim == 2 else None)
-        if width is None:
-            raise ValueError("a spool with no point needs dim=")
-        dense = dense.reshape(0, width)
+    if n == 0 and dense.size == 0 and dense.ndim != 2:
+        if dim is None:
+            raise ValueError("a spool with no point needs dim= (its dense array has no width)")
+        dense = dense.reshape(0, dim)
     if dense.ndim != 2 or dense.shape[0] != n or len(points.payloads) != n:
         raise ValueError(
             f"inconsistent points: {n} ids, dense {dense.shape}, {len(points.payloads)} payloads"
@@ -128,6 +160,10 @@ def write_spool(
         offsets = np.zeros(0, dtype=np.int64)
         indices = np.zeros(0, dtype=np.uint32)
         values = np.zeros(0, dtype=np.float32)
+    ids_array = np.asarray(points.ids, dtype=np.int64)
+    problem = _content_problem(doc_id, ids_array, dense, points.payloads, offsets, indices, values)
+    if problem:
+        raise ValueError(f"the spool would be refused at read: {problem}")
     meta = {
         "format": SPOOL_FORMAT,
         "doc_id": doc_id,
@@ -145,7 +181,7 @@ def write_spool(
     }
     meta_bytes = np.frombuffer(json.dumps(meta, ensure_ascii=False).encode("utf-8"), dtype=np.uint8)
     arrays = {
-        "ids": np.asarray(points.ids, dtype=np.int64),
+        "ids": ids_array,
         "dense": dense,
         "sparse_offsets": offsets,
         "sparse_indices": indices,
@@ -227,14 +263,9 @@ def read_spool(path: str | os.PathLike[str]) -> tuple[SectionPoints, dict[str, A
         raise bad(f"{n} ids but dense has shape {dense.shape}")
     if not isinstance(payloads, list) or len(payloads) != n:
         raise bad(f"{n} ids but {len(payloads) if isinstance(payloads, list) else 'no'} payloads")
-    doc_id = meta.get("doc_id")
-    wrong = [i for i, p in enumerate(payloads) if not isinstance(p, dict) or p.get("doc_id") != doc_id]
-    if wrong:
-        raise bad(f"payload(s) {wrong[:3]} do not belong to the document {doc_id!r}")
-    if n and int(ids.min()) < 0:
-        raise bad("negative point id")
-    if not np.isfinite(dense).all() or not np.isfinite(values).all():
-        raise bad("non-finite value in dense or sparse_values")
+    problem = _content_problem(meta.get("doc_id"), ids, dense, payloads, offsets, indices, values)
+    if problem:
+        raise bad(problem)
     if not isinstance(coverage, dict):
         raise bad("coverage is not an object")
     if (
@@ -259,9 +290,6 @@ def read_spool(path: str | os.PathLike[str]) -> tuple[SectionPoints, dict[str, A
             raise bad(f"last sparse offset {offsets[-1]}, {len(indices)} indices, {len(values)} values")
         bounds = offsets.tolist()
         idx, val = indices.tolist(), values.tolist()
-        for a, b in pairwise(bounds):
-            if len(set(idx[a:b])) != b - a:
-                raise bad("a sparse vector repeats an index")
         sparse = [
             models.SparseVector(indices=idx[a:b], values=val[a:b]) for a, b in pairwise(bounds)
         ]
@@ -289,7 +317,9 @@ def load_spool(
     (optional) maps some of ``doc_id``, ``model``, ``model_revision``, ``chunking`` and
     ``sparse_parameters`` to the values the caller requires; a key whose value differs from the
     spool's meta is a :class:`SpoolError` with reason ``"identity"``, also before any write.
-    ``CollectionNotFoundError`` and ``QdrantAuthError`` of the store propagate. Each point carries
+    Values are compared with the meta as it comes back from JSON, so give JSON-native types
+    (str, int, float, bool, None, lists, string-keyed dicts). ``CollectionNotFoundError`` and
+    ``QdrantAuthError`` of the store propagate. Each point carries
     ``{layout.dense: [...]}`` plus ``{layout.sparse: SparseVector}`` when the spool has sparse
     vectors; ``batch_size`` is passed to ``store.upsert``. Point ids are deterministic, so loading
     the same spool twice leaves the collection unchanged.
