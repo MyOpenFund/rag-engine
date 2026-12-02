@@ -1,4 +1,5 @@
 """``missing_lines``: the coverage check of a text by its chunks."""
+
 from rag_engine.chunking import Chunk
 from rag_engine.coverage import CoverageError, missing_lines
 
@@ -13,8 +14,10 @@ def _chunk(text, context=None):
 
 
 def test_full_coverage_returns_empty():
-    chunks = [_chunk("Revenue grew 12 % in 2024.", "Title › Item 7. Management's Discussion"),
-              _chunk("Capital expenditures were $3.1 billion.")]
+    chunks = [
+        _chunk("Revenue grew 12 % in 2024.", "Title › Item 7. Management's Discussion"),
+        _chunk("Capital expenditures were $3.1 billion."),
+    ]
     assert missing_lines(TEXT, chunks) == []
 
 
@@ -24,8 +27,12 @@ def test_dropped_line_reported():
 
 
 def test_line_in_context_counts():
-    chunks = [_chunk("Revenue grew 12 % in 2024.\n\nCapital expenditures were $3.1 billion.",
-                     "Title › Item 7. Management's Discussion")]
+    chunks = [
+        _chunk(
+            "Revenue grew 12 % in 2024.\n\nCapital expenditures were $3.1 billion.",
+            "Title › Item 7. Management's Discussion",
+        )
+    ]
     assert missing_lines(TEXT, chunks) == []
 
 

@@ -362,6 +362,9 @@ class QdrantStore:
         # One read of a collection's schema at a time: the searches that arrive meanwhile wait
         # for it when nothing is known yet, and use the last answer otherwise.
         self._date_intervals_reading: dict[str, threading.Lock] = {}
+        # True for a store built by ``local()``: qdrant-client's local mode keeps no quantisation,
+        # ``on_disk_payload`` nor sparse index placement, so their absence is not a mismatch there.
+        self._local = False
         if client is not None:
             # Nothing to connect to: the environment is not read, so a variable that has
             # nothing to do with this store (a bad QDRANT_PORT, say) cannot make it fail.
@@ -455,7 +458,9 @@ class QdrantStore:
                     "client: close it there first (local mode allows one client per folder)"
                 ) from exc
             raise
-        return cls(client=client)
+        store = cls(client=client)
+        store._local = True
+        return store
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(host={self._host!r}, port={self._port!r}, https={self._https!r})"
@@ -516,8 +521,9 @@ class QdrantStore:
 
         With a ``layout`` (:class:`CollectionLayout`) the collection must instead have the named
         dense vector (size ``dim``, cosine, placed as the layout says) and, when the layout has
-        one, the named sparse vector (IDF modifier); the quantisation and ``on_disk_payload`` are
-        compared when the server reports them (qdrant-client's local mode keeps neither). A single-vector
+        one, the named sparse vector (IDF modifier); the quantisation, ``on_disk_payload`` and sparse
+        index placement are compared too; only a store built by :meth:`local` tolerates their absence
+        (qdrant-client's local mode keeps none of them). A single-vector
         collection is then a mismatch, as is a hybrid one checked without a layout.
 
         ``dim`` must be an integer >= 1, else ``ValueError``, raised before any request.
@@ -529,7 +535,7 @@ class QdrantStore:
                 f"collection {name!r} does not exist on the Qdrant server (a writer creates it with "
                 "ensure_collection; this check never does)"
             )
-        _check_vectors(name, dim, info.config.params.vectors, layout, info.config)
+        _check_vectors(name, dim, info.config.params.vectors, layout, info.config, self._local)
 
     def ensure_collection(self, name: str, dim: int, *, layout: CollectionLayout | None = None) -> None:
         """Make sure ``name`` exists with one unnamed cosine vector of size ``dim``, or the hybrid ``layout``.
@@ -558,17 +564,17 @@ class QdrantStore:
         dense vector, the optional sparse vector, the scalar quantisation and the on-disk
         settings of the layout, and an existing one is checked against it as in
         :meth:`check_collection`: vector names, size, distance, on-disk placement, sparse vector
-        with the IDF modifier and its index placement, and, when the server reports them,
-        the quantisation and ``on_disk_payload``.
+        with the IDF modifier and its index placement, the quantisation and ``on_disk_payload``
+        (a collection without quantisation is a mismatch, except in local mode).
         """
         _positive_int("dim", dim)
         info = self._read_collection(name)
         if info is not None:
-            _check_vectors(name, dim, info.config.params.vectors, layout, info.config)
+            _check_vectors(name, dim, info.config.params.vectors, layout, info.config, self._local)
             return
         info = self._create(name, dim, layout)
         if info is not None:
-            _check_vectors(name, dim, info.config.params.vectors, layout, info.config)
+            _check_vectors(name, dim, info.config.params.vectors, layout, info.config, self._local)
             logger.info(
                 "Create of Qdrant collection %r reported an error, but the collection exists and matches",
                 name,
@@ -1113,8 +1119,15 @@ def _layout_arguments(name: str, dim: int, layout: CollectionLayout) -> dict[str
     return arguments
 
 
-def _check_hybrid(name: str, dim: int, vectors: Any, layout: CollectionLayout, config: Any) -> None:
-    """Refuse a collection that is not the hybrid ``layout`` with a dense vector of size ``dim``."""
+def _check_hybrid(
+    name: str, dim: int, vectors: Any, layout: CollectionLayout, config: Any, local: bool = False
+) -> None:
+    """Refuse a collection that is not the hybrid ``layout`` with a dense vector of size ``dim``.
+
+    A real server reports every setting, so an absent one is the default (off): a collection
+    without quantisation is a mismatch when the layout asks for it. With ``local`` (qdrant-client's
+    local mode, which stores none of them) an absent setting is not compared.
+    """
     expected = f"expected the named dense vector {layout.dense!r} ({dim}-d, {DISTANCE.value} distance)"
     if layout.sparse is not None:
         expected += f" and the sparse vector {layout.sparse!r}"
@@ -1157,34 +1170,36 @@ def _check_hybrid(name: str, dim: int, vectors: Any, layout: CollectionLayout, c
                 f"collection {name!r}: {expected}, found {found} on {layout.sparse!r}, expected idf"
             )
         index_on_disk = getattr(getattr(sparse_params, "index", None), "on_disk", None)
-        if index_on_disk is not None and bool(index_on_disk) != layout.sparse_index_on_disk:
+        if not (local and index_on_disk is None) and bool(index_on_disk) != layout.sparse_index_on_disk:
             raise CollectionMismatchError(
                 f"collection {name!r}: {expected}, found sparse index on_disk={bool(index_on_disk)} "
                 f"on {layout.sparse!r}, expected on_disk={layout.sparse_index_on_disk}"
             )
-    # Reported only by a server: qdrant-client's local mode keeps neither of these.
     payload_on_disk = getattr(params, "on_disk_payload", None)
-    if payload_on_disk is not None and bool(payload_on_disk) != layout.payload_on_disk:
+    if not (local and payload_on_disk is None) and bool(payload_on_disk) != layout.payload_on_disk:
         raise CollectionMismatchError(
             f"collection {name!r}: {expected}, found on_disk_payload={bool(payload_on_disk)}, "
             f"expected {layout.payload_on_disk}"
         )
     quantization = getattr(config, "quantization_config", None)
-    if quantization is not None:
-        scalar = getattr(quantization, "scalar", None)
-        if layout.quantization is None:
+    if quantization is None:
+        if layout.quantization is not None and not local:
             raise CollectionMismatchError(
-                f"collection {name!r}: {expected}, found a quantisation, expected none"
+                f"collection {name!r}: {expected}, found no quantisation, expected scalar int8"
             )
-        if scalar is None or scalar.type != models.ScalarType.INT8:
-            raise CollectionMismatchError(
-                f"collection {name!r}: {expected}, found a quantisation that is not scalar int8"
-            )
-        if bool(scalar.always_ram) != layout.quantization_always_ram:
-            raise CollectionMismatchError(
-                f"collection {name!r}: {expected}, found quantisation always_ram={bool(scalar.always_ram)}, "
-                f"expected {layout.quantization_always_ram}"
-            )
+        return
+    scalar = getattr(quantization, "scalar", None)
+    if layout.quantization is None:
+        raise CollectionMismatchError(f"collection {name!r}: {expected}, found a quantisation, expected none")
+    if scalar is None or scalar.type != models.ScalarType.INT8:
+        raise CollectionMismatchError(
+            f"collection {name!r}: {expected}, found a quantisation that is not scalar int8"
+        )
+    if bool(scalar.always_ram) != layout.quantization_always_ram:
+        raise CollectionMismatchError(
+            f"collection {name!r}: {expected}, found quantisation always_ram={bool(scalar.always_ram)}, "
+            f"expected {layout.quantization_always_ram}"
+        )
 
 
 def _check_vectors(
@@ -1192,14 +1207,15 @@ def _check_vectors(
     dim: int,
     vectors: Any,
     layout: CollectionLayout | None = None,
-    params: Any = None,
+    config: Any = None,
+    local: bool = False,
 ) -> None:
     """Refuse anything but one unnamed vector of size ``dim`` with the expected distance.
 
     With a ``layout``, refuse anything but that hybrid layout instead.
     """
     if layout is not None:
-        _check_hybrid(name, dim, vectors, layout, params)
+        _check_hybrid(name, dim, vectors, layout, config, local)
         return
     expected = f"expected a single unnamed {dim}-d vector with {DISTANCE.value} distance"
     if isinstance(vectors, Mapping) and vectors:

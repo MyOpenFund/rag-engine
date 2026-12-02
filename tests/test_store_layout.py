@@ -231,3 +231,17 @@ def test_check_compares_what_the_server_reports(store, monkeypatch):
 def test_check_passes_when_the_server_reports_nothing(store):
     store.ensure_collection("hy", DIM, layout=CollectionLayout())
     store.check_collection("hy", DIM, layout=CollectionLayout())
+
+
+def test_absence_is_tolerated_only_in_local_mode(store):
+    store.ensure_collection("hy", DIM, layout=CollectionLayout())
+    # Same client, but not a store built by local(): a server reports every setting.
+    strict = QdrantStore(client=store.client)
+    with pytest.raises(CollectionMismatchError, match="on_disk_payload"):
+        strict.check_collection("hy", DIM, layout=CollectionLayout())
+    with pytest.raises(CollectionMismatchError, match="no quantisation"):
+        strict.check_collection("hy", DIM, layout=CollectionLayout(payload_on_disk=False))
+    strict.check_collection("hy", DIM, layout=CollectionLayout(quantization=None, payload_on_disk=False,
+                                                              sparse_index_on_disk=True))  # fmt: skip
+    with pytest.raises(CollectionMismatchError, match="on_disk_payload"):
+        strict.check_collection("hy", DIM, layout=CollectionLayout(quantization=None))

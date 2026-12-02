@@ -115,7 +115,13 @@ ENGINE_FIELDS = {
 
 def test_reserved_keys():
     assert set(RESERVED_KEYS) == {
-        "doc_id", "filename", "chunk_number", "ingestion_date", "text", "page", "context",
+        "doc_id",
+        "filename",
+        "chunk_number",
+        "ingestion_date",
+        "text",
+        "page",
+        "context",
     }
     assert len(RESERVED_KEYS) == 7
 
