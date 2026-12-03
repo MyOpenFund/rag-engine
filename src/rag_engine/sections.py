@@ -140,8 +140,8 @@ def section_points(
     tokenizer: SupportsEncode,
     skip_section: Callable[[Section], bool] = lambda s: False,
     max_missing_lines: int = 0,
-    ingestion_date: str | None = None,
     check_digit_lines: bool = True,
+    ingestion_date: str | None = None,
 ) -> SectionPoints:
     """Chunk, check and embed one filing; return its points, or raise and embed nothing.
 
@@ -151,20 +151,21 @@ def section_points(
       naming ``doc_id`` otherwise. They are taken in document order, whatever the order given.
     - A section for which ``skip_section`` is true is left out (``coverage["skipped_sections"]``):
       not chunked, not checked, never embedded.
-    - A kept section whose text is blank, or which gives no chunk and loses no line (rules, page
-      numbers), is not a coverage failure: it is reported in ``coverage["empty_sections"]``. A
-      section that gives no chunk and loses lines within ``max_missing_lines`` is not empty: its
-      lines are counted in ``coverage["missing"]``.
+    - A kept section whose text is blank, or which gives no chunk and loses no line (rules; page
+      numbers too when ``check_digit_lines`` is False), is not a coverage failure: it is reported
+      in ``coverage["empty_sections"]``. A section that gives no chunk and loses lines within
+      ``max_missing_lines`` is not empty: its lines are counted in ``coverage["missing"]``.
     - Every other kept section is chunked alone, ``chunk_markdown(text, options=options,
       title=title, tokenizer=tokenizer)``, and checked with ``missing_lines``. More than
       ``max_missing_lines`` lines held by no chunk (default 0: the ``coverage_max_missing_lines``
       setting) raises :class:`~rag_engine.coverage.CoverageError` with the section's name and
       ``doc_id``. All sections are checked **before any embedder call**, dense or sparse.
       Company filings need ``options`` with ``min_chunk_word_count=0``; under plain v2 a section
-      of fewer than 15 words gives no chunk and is refused here.
+      of fewer than 15 words gives no chunk and is refused here, a section holding only a page
+      number included (digit lines are checked by default).
     - ``check_digit_lines`` (default True): lines of digits without a letter (a numeric table
-      row, a page number) are checked too; False checks lines with a letter only, as 0.3.0
-      drafts did. Rules and blank lines are never checked.
+      row, a page number) are checked too; False checks lines with a letter only. Rules and
+      blank lines are never checked.
     - Chunk numbers run 0..n-1 over the kept sections in order; the id of chunk ``n`` is
       ``point_id(doc_id, 0, n)`` (a Markdown filing has no pages).
     - The payload is ``build_payload(doc_id, metadata, filename=filename, chunk_number=n,
