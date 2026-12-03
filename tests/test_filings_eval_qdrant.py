@@ -265,9 +265,10 @@ def test_committed_doc_id_map_names_the_twenty_eval_filings():
     mapping = json.loads((root / "eval" / "filings_v2_doc_ids.json").read_text(encoding="utf-8"))
     expected = {d for q in load_questions(root / "eval" / "filings_v2.jsonl") for d in q.expected_doc_ids}
     assert set(mapping) == expected and len(expected) == 20
-    if any(value is None for value in mapping.values()):  # filled by the pilot
-        with pytest.raises(ValueError, match="null"):
-            module.load_doc_id_map(root / "eval" / "filings_v2_doc_ids.json")
+    # Filled by the cloud pilot (2026-12-03): 20 production doc_ids, none null, none repeated.
+    assert all(isinstance(value, str) and value.strip() for value in mapping.values())
+    assert len(set(mapping.values())) == 20
+    assert module.load_doc_id_map(root / "eval" / "filings_v2_doc_ids.json") == mapping
 
 
 def test_filters_cik_year_built_from_question(tmp_path):

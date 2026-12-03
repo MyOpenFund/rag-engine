@@ -597,3 +597,55 @@ collection, `retrieval` is `<mode>/<filters>`, `chunks` its point count) and add
 `filters` and `gate` (`{"applied", "like-for-like": {"threshold", "hit_at_10", "passed", "n", "k"},
 "full": ..., "warnings"}`
 on the gated row, `null` on the others).
+
+### Pilot results (cloud, 2026-12-03)
+
+Two scratch collections on a local Qdrant 1.20, filled through the production path (`section_points`, then
+`write_spool` and `load_spool`, `CollectionLayout()`, `COMPANY_INDEXES`). Both used the real
+`intfloat/multilingual-e5-base` ONNX on 4 cloud CPUs and the real `FastembedBm25` from `Settings` (defaults,
+`avg_len` 256). The payload metadata is data-orchestrator's `row_to_payload` of the company-corpus 0.6.0
+manifest rows. `eval/filings_v2_doc_ids.json` maps the 20 eval ids to those rows' doc_ids. Each entry was checked
+by period, filing date and accession: they match the filings company-corpus fetched live from EDGAR. Every expected
+filing also holds a span of each of its questions.
+
+| collection | what it holds | points | gate | hybrid hit@10 (n=85, k=10) |
+|---|---|---|---|---|
+| `company-e5b-v2-pilot` | 25 filings (5 issuers, filing years 2022-2026): exhibits (EX-31, EX-32, EX-10 skipped), every sidecar section, sidecar title, `min_chunk_word_count=0` | 14848 | full ≥ 0.650 | **0.788 [0.71,0.87] PASS** |
+| `company-e5b-v2-pilot-lfl` | the 20 eval filings: primary document, five-Item cut (other text as its own pieces), `filing_title`, `min_chunk_word_count=0` (see caveats) | 11437 | like-for-like ≥ 0.711 | **0.812 [0.72,0.89] PASS** |
+
+hit@10 (hit@5, MRR@10) by mode and filters, all 85 answering questions:
+
+| collection | hybrid/none | hybrid/cik | hybrid/cik+year | dense/none | dense/cik | dense/cik+year |
+|---|---|---|---|---|---|---|
+| pilot (full) | 0.788 (0.659, 0.461) | 0.824 (0.694, 0.491) | 0.941 (0.871, 0.623) | 0.659 (0.518, 0.353) | 0.694 (0.529, 0.373) | 0.847 (0.694, 0.519) |
+| pilot-lfl | 0.812 (0.706, 0.492) | 0.824 (0.718, 0.506) | 0.929 (0.882, 0.636) | 0.706 (0.553, 0.394) | 0.718 (0.565, 0.406) | 0.847 (0.706, 0.521) |
+
+- **Results without the `chunk-loss` and `chunk-split` questions (81).** Hybrid/none scores 0.790 on the full
+  collection and 0.815 on lfl. The CIK and year filters (cik+year) bring hybrid hit@10 to 0.94 on both: year and
+  issuer confusion is still the first cause of misses.
+- **`chunk-split`.**
+  - `msft-fy25-capex-table-fr` is now found at rank 3 on the full collection (the table year-row rule fixed it).
+  - `amzn-fy25-leases-not-commenced` still misses: no chunk holds the year row with the answer row.
+  - The reason is the commitments table's head: `Year Ended December 31,` plus the years row is about 194 e5
+    tokens, above `repeat_head_max_tokens` (120), so the head is not repeated.
+- **Timings, full collection.**
+  - Dense embedding ran at 3.7 passages/s, 169 s per filing (594 chunks per filing on average). BM25 took 3 s in
+    all; spool write plus load took under 1 s per filing.
+  - Search took 24 to 50 ms.
+  - Spools were 88.6 MB for 25 filings (3.5 MB per filing). The Qdrant collection directory was 160 MB on disk
+    (449 MB apparent, preallocated segments).
+  - Qdrant RSS was 251 MB after the load, with a 675 MB high-water mark over both collections.
+- **BM25 length.** On the full collection, fastembed's `|d|` per chunk (stemmed non-stopword words, the unit of
+  `avg_len`) has a mean of 83.4 and a median of 60 (p10 22, p90 185). Distinct terms per chunk have a mean of 56.4
+  and a median of 45. The default `RAG_ENGINE_SPARSE_AVG_LEN` of 256 is therefore about 3 times the real mean, which
+  under-penalises long chunks. For v2 company collections, the docs should recommend about **85** (the measured
+  mean, rounded). It must be set before a collection is first filled, since it changes every passage vector. These
+  gates were measured at 256: a change needs a re-measure.
+- **Caveats.**
+  - The full gate ran against 25 filings, not inside the big collection: the roughly 17k distractor filings are
+    absent, so 0.788 is an upper bound for the full gate. The real full gate comes after the ten-year run.
+  - The like-for-like collection needs `min_chunk_word_count=0`. Under plain `ChunkingOptions.v2()`, the coverage
+    gate refuses 19 of 20 filings: page numbers, `PART I` and table-of-contents lines are dropped by the
+    15-word minimum.
+  - The chunker is the current one (table year-row rule included), not 0.2.1.
+  - Cloud CPU timings: a Mac or a GPU will differ.
