@@ -159,6 +159,28 @@ def test_windows_of_non_consecutive_chunks_do_not_cover():
     assert missing_lines(LONG + "\n", chunks) == [LONG]
 
 
+def test_a_chain_broken_by_a_gap_starts_again_on_a_later_full_chain():
+    chunks = (
+        _windows((0, 12), (9, 21)) + [_chunk("an unrelated paragraph")] + _windows((0, 12), (9, 21), (19, 30))
+    )
+    assert missing_lines(LONG + "\nan unrelated paragraph\n", chunks) == []
+
+
+def test_two_windowed_copies_cover_two_lines():
+    text = LONG + "\n\nan unrelated paragraph\n\n" + LONG + "\n"
+    windows = _windows((0, 12), (9, 21), (19, 30))
+    assert missing_lines(text, windows + [_chunk("an unrelated paragraph")] + windows) == []
+    assert missing_lines(LONG + "\n\n" + LONG + "\n", windows + windows) == []  # back to back
+
+
+def test_one_windowed_copy_for_two_lines_is_reported():
+    text = LONG + "\n\nan unrelated paragraph\n\n" + LONG + "\n"
+    windows = _windows((0, 12), (9, 21), (19, 30))
+    assert missing_lines(text, windows + [_chunk("an unrelated paragraph")]) == [LONG]
+    second = _windows((0, 12), (19, 30))  # the second copy lacks its middle window
+    assert missing_lines(text, windows + [_chunk("an unrelated paragraph")] + second) == [LONG]
+
+
 def test_windows_out_of_order_do_not_cover():
     assert missing_lines(LONG + "\n", _windows((19, 30), (9, 21), (0, 12))) == [LONG]
 
