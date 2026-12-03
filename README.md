@@ -724,10 +724,11 @@ Differences from the old engine:
 | `context_max_tokens` | `None` | `120` | Most tokens a context may take; at most half of the cap, only with `context_header`. |
 | `repeat_first_row_when_blank_header` | `False` | `True` | A split table whose header row is blank (every cell empty, as MarkItDown writes a filing's tables) repeats its head rows after the separator in every piece: the leading non-blank rows through the first with a year (`19xx`/`20xx`), else the first non-blank row. Counts against the cap. Only with `max_chunk_token_count`. |
 | `repeat_head_max_rows` | `None` | `3` | Most non-blank rows the repeated head may hold, the years row included; `None`: the first non-blank row alone. Unused without `repeat_first_row_when_blank_header`. |
-| `repeat_head_max_tokens` | `None` | `120` | Most tokens the repeated head may take; a longer head is not repeated (the header alone). Unused without `repeat_first_row_when_blank_header`. |
+| `repeat_head_max_tokens` | `None` | `120` | Most tokens the repeated head may take; a longer head is not repeated whole (see `repeat_year_row_alone`; else the header alone). Unused without `repeat_first_row_when_blank_header`. |
+| `repeat_year_row_alone` | `False` | `True` | When the head is over `repeat_head_max_tokens` and ends with a years row found within `repeat_head_max_rows`, that years row alone is repeated if it fits the bound by itself; else nothing. For a wide label row over a wide years row (AMZN's commitments table: 93 + 101 e5 tokens). Unused without `repeat_first_row_when_blank_header`. |
 | `version` | `"v1"` | `"v2"` | A label for a collection to record; `"v1"` is refused when any field above is set. |
 
-Over the cap, a table is cut into pieces that each repeat its header row and separator line (and, in v2, its head rows through the years row under a blank header), other text by paragraphs, a paragraph longer than the cap by windows of words. A chunk has `context` (`"<title> › <h1> › <h2> …"`, `None` without `context_header`) and `embedded_text` (the context, a blank line and the text): embed and count tokens on `embedded_text`.
+Over the cap, a table is cut into pieces that each repeat its header row and separator line (and, in v2, its head rows through the years row under a blank header, or the years row alone when the head is over its token bound), other text by paragraphs, a paragraph longer than the cap by windows of words. A chunk has `context` (`"<title> › <h1> › <h2> …"`, `None` without `context_header`) and `embedded_text` (the context, a blank line and the text): embed and count tokens on `embedded_text`.
 
 ```python
 from rag_engine.chunking import ChunkingOptions, chunk_file, chunk_markdown, load_tokenizer

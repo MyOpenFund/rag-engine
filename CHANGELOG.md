@@ -2,6 +2,27 @@
 
 All notable changes to rag-engine are recorded here. Versions follow [semantic versioning](https://semver.org).
 
+## 0.3.1 — unreleased
+
+### Changed
+
+- **A split table whose head is over its token bound repeats its years row alone (v2)**
+  (`ChunkingOptions.repeat_year_row_alone`, `True` in `v2()`, `False` and refused under the `"v1"`
+  label): when the head rows of a blank-header table (a label row such as `Year Ended December 31,`,
+  then the years row) take more than `repeat_head_max_tokens`, the pieces now repeat the years row
+  alone if it fits the bound by itself, where 0.3.0 repeated nothing. Real case: AMZN FY2025's
+  commitments table, head 93 + 101 e5 tokens over 120, whose `Leases not yet commenced` row lost
+  its years (eval question `amzn-fy25-leases-not-commenced`, now held by one chunk). A head whose
+  years row alone is over the bound, or with no years row in the `repeat_head_max_rows` scan,
+  repeats nothing, as before.
+
+### Compatibility
+
+v1 output is unchanged (v1 repeats no row). v2 chunks change only for split blank-header tables
+whose head is over `repeat_head_max_tokens` and whose years row fits it: a v2 collection ingested
+with 0.3.0 needs a clean re-ingestion to get them; `replace(ChunkingOptions.v2(),
+repeat_year_row_alone=False)` keeps the 0.3.0 cut.
+
 ## 0.3.0 — unreleased
 
 Company filings: chunking v2 ingestion with its context, a coverage gate, tables that keep their year
