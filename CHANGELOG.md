@@ -45,6 +45,12 @@ and `search` without `mode` behave as in 0.2.1.
 - **BM25 settings**: `RAG_ENGINE_SPARSE_LANGUAGE`, `RAG_ENGINE_SPARSE_K`, `RAG_ENGINE_SPARSE_B`,
   `RAG_ENGINE_SPARSE_AVG_LEN`, `RAG_ENGINE_SPARSE_TOKEN_MAX_LENGTH` (`FastembedBm25.from_settings`,
   `FastembedBm25.parameters`): they belong to the collection, passages and queries use the same values.
+- **Torch passages pinned to the query side's revision** (`TorchEmbedder(..., revision=None)`,
+  `model_revision` on every embedder): `make_embedder` loads a model of `ONNX_MODELS` with the commit the
+  onnx backend is pinned to (`SentenceTransformer(revision=...)`), and no revision for any other model. Before,
+  the torch backend loaded whatever snapshot of the repository the Hub or the cache held, so two hosts could
+  embed one collection from different files unnoticed. `OnnxEmbedder.model_revision` is the pinned commit
+  (`None` for a model fastembed defines), `FakeEmbedder.model_revision` is `None`.
 - **Section-aware points** (`rag_engine.sections`: `section_points`, `Section`, `SectionPoints`,
   `SECTION_KINDS`): a filing's Markdown cut at its sidecar's sections (which must tile it), each section
   chunked alone, every point carrying its `section` and `section_kind`, behind the coverage gate.

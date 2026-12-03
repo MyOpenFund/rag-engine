@@ -185,6 +185,8 @@ The API key is never printed: `repr()` and `str()` of a `Settings` show `qdrant_
 
 The intended setup is **passages embedded with `torch`, queries embedded with `onnx`**. It is valid only if both backends give the same vector for the same text, so this is measured, not assumed.
 
+**Both sides load the same revision.** For a model of `rag_engine.embedding.ONNX_MODELS`, `make_embedder` gives the `torch` backend the commit the table pins for the `onnx` query side (`TorchEmbedder(spec, revision=...)`, passed to `SentenceTransformer(revision=...)`; sentence-transformers 6.0 to 6.3 take it), so two ingestion hosts whose Hub caches hold different snapshots embed passages from the same files. A model outside the table gets no revision (the repository's default branch), and `make_embedder(settings, revision=...)` overrides either. Every embedder exposes `model_revision`, the revision it actually loaded (`None` when none is pinned): record that one with the vectors, not the table's. The `torch` side pins the commit only; its weight files are not hashed as the `onnx` files are.
+
 **Measured parity** for `intfloat/multilingual-e5-base` (repository revision `d128750597153bb5987e10b1c3493a34e5a4502a`, file `onnx/model.onnx`, 1,110,059,084 bytes, SHA-256 `84a4d426f7e87a6bf5bf195f0bae2c4a7d15f675b23ca96f42fab8326d7a77aa`, with the tokenizer and configuration files listed below; fastembed 0.9.1, onnxruntime 1.32.0, torch 2.15.0 CPU, sentence-transformers 6.3.0), on 50 fixed texts in English, French, German, Spanish, Italian and Japanese — single words, an empty string, numbers and identifiers, composed and decomposed accents, texts of about 400 words and of about 900 words (cut at 512 tokens):
 
 | Vectors | Minimum cosine, torch against onnx | Mean |
