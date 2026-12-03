@@ -114,8 +114,18 @@ ENGINE_FIELDS = {
 
 
 def test_reserved_keys():
-    assert set(RESERVED_KEYS) == {"doc_id", "filename", "chunk_number", "ingestion_date", "text", "page"}
-    assert len(RESERVED_KEYS) == 6
+    assert set(RESERVED_KEYS) == {
+        "doc_id",
+        "filename",
+        "chunk_number",
+        "ingestion_date",
+        "text",
+        "page",
+        "context",
+        "section",
+        "section_kind",
+    }
+    assert len(RESERVED_KEYS) == 9
 
 
 def test_build_payload_matches_orchestrator_payload_with_page():

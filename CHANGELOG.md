@@ -2,10 +2,82 @@
 
 All notable changes to rag-engine are recorded here. Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased
+## 0.3.0 — unreleased
+
+Company filings: chunking v2 ingestion with its context, a coverage gate, tables that keep their year
+row, BM25 sparse vectors, a hybrid named-vector collection and hybrid search, section-aware points, a
+spool to embed once and load anywhere, and the passage gate against a Qdrant collection. Everything is
+opt-in: v1 chunking, the existing collections (single unnamed vector), `ingest_document` with v1 options
+and `search` without `mode` behave as in 0.2.1.
+
+### Compatibility
+
+- **v1 is unchanged**: `ChunkingOptions()` and every v1 golden are byte-identical; point ids stay
+  `point_id(doc_id, page, chunk_index)`. One exception, a fix that applies to both profiles: a document
+  whose YAML header follows a BOM or ends its lines in CRLF is cut differently on re-ingestion (see
+  *A BOM or CRLF YAML header* below).
+- `SearchFilters` gains `entity_values` (last field, default `None`): existing filters, question files and
+  positional construction are unchanged.
+- `RESERVED_KEYS` gains `context`, `section` and `section_kind`: `set_payload` refuses them.
 
 ### Delivered
 
+- **Chunking v2 ingestion** (`ingest_document(..., chunking_options=ChunkingOptions.v2(), tokenizer=...)`):
+  a v2 profile is accepted (it was refused in 0.2.x); a token-capped profile needs `tokenizer=`. Each v2
+  point carries `context` (title and headings, `build_payload(..., context=)`), and the embedded text is
+  the context then the text. v1 points are unchanged.
+- **Coverage gate** (`rag_engine.coverage`: `missing_lines`, `CoverageError`; `section_points(...,
+  max_missing_lines=0, check_digit_lines=True)`): the lines with a letter or a digit that no chunk
+  (text or context) holds, counted by occurrence; a line the chunker cut into windows is held when
+  consecutive chunks cover it in order. A filing whose section loses more lines than that is refused
+  before anything is embedded. `check_digit_lines=False` checks lines with a letter only. Limits: extra
+  copies in the chunks (window overlap, a context run that comes back, repeated head rows) can hide a
+  lost short line, more likely with digit lines; a lost line made of labels of consecutive chunks (a
+  heading then its sub-heading) can be stitched by the windows rule.
+- **Hybrid collection layout** (`rag_engine.store`: `CollectionLayout`, `SINGLE`, `COMPANY_INDEXES`):
+  a named dense vector and a `bm25` sparse vector with the IDF modifier, int8 scalar quantisation kept
+  in RAM, vectors, payload and sparse index on disk. `ensure_collection` and `check_collection` take
+  `layout=` and compare every part of it; `QdrantStore.query` takes `using=` and sparse vectors.
+  `COMPANY_INDEXES` is a complete list for `ensure_payload_indexes`: `doc_id` and `date` included.
+- **Hybrid search** (`search(..., mode="hybrid", layout=, sparse=, candidates=50, rrf_k=60)`,
+  `SEARCH_MODES`): a dense and a BM25 request with the same filters, fused on the client by Reciprocal
+  Rank Fusion, the rule of `rag_engine.local.hybrid_search`. `Hit.score` is then the fused score.
+- **BM25 settings**: `RAG_ENGINE_SPARSE_LANGUAGE`, `RAG_ENGINE_SPARSE_K`, `RAG_ENGINE_SPARSE_B`,
+  `RAG_ENGINE_SPARSE_AVG_LEN`, `RAG_ENGINE_SPARSE_TOKEN_MAX_LENGTH` (`FastembedBm25.from_settings`,
+  `FastembedBm25.parameters`): they belong to the collection, passages and queries use the same values.
+- **Torch passages pinned to the query side's revision** (`TorchEmbedder(..., revision=None)`,
+  `model_revision` on every embedder): `make_embedder` loads a model of `ONNX_MODELS` with the commit the
+  onnx backend is pinned to (`SentenceTransformer(revision=...)`), and no revision for any other model. Before,
+  the torch backend loaded whatever snapshot of the repository the Hub or the cache held, so two hosts could
+  embed one collection from different files unnoticed. `OnnxEmbedder.model_revision` is the pinned commit
+  (`None` for a model fastembed defines), `FakeEmbedder.model_revision` is `None`.
+- **Section-aware points** (`rag_engine.sections`: `section_points`, `Section`, `SectionPoints`,
+  `SECTION_KINDS`): a filing's Markdown cut at its sidecar's sections (which must tile it), each section
+  chunked alone, every point carrying its `section` and `section_kind`, behind the coverage gate.
+- **Per-section source document** (`Section.url`, optional, last field, default `None`): a section with
+  its own source document (an exhibit filed apart from the primary document) gives its points that
+  `source_url`, in the place of the metadata's; the other sections keep the metadata's, and `document_url`
+  (the primary document) is never changed. `Section` built positionally, and sections without a `url`, give
+  the same payloads as before. `source_url` stays caller metadata, not a reserved key.
+- **Spool** (`rag_engine.spool`: `write_spool`, `read_spool`, `load_spool`, `SpoolError`, `SPOOL_FORMAT`,
+  `SPOOL_REASONS`): the points of one filing in one pickle-free `.npz` with its model, chunking, sparse
+  parameters and layout, validated when written and read, and refused at load when it does not fit the
+  target collection or is not what the caller expects. Loading rewrites the document in place: after
+  the upsert, its points the spool does not hold are deleted (`QdrantStore.delete_other_points`).
+- **Passage gate against a Qdrant collection** (`scripts/filings_eval.py --qdrant-collection NAME
+  --doc-id-map FILE`): the filings set scored on an existing collection with the same
+  `evaluate_passages` and span rules, `--mode {hybrid,dense,all}`, `--filters {none,cik,cik+year,all}`
+  (CIK and filing year from the payload), and two gates on hybrid hit@10 without filters:
+  `like-for-like` (`--gate-min-hit10` 0.741 minus `--gate-tolerance` 0.03) and `full`
+  (`--gate-full-min` 0.65); `--gate` picks the one that sets the exit code (0 pass, 4 fail, 2 refused: a `null` in the map, a
+  mapped filing with no point in the collection, ...); the gate lines carry `n` and `k`, and a warning
+  when `k` or the question file is not the reference the 0.741 was measured on.
+  `eval/filings_v2_doc_ids.json` holds the 20 eval ids, their production ids left `null` for the pilot.
+- **`SearchFilters.entity_values`**: filters the payload field `entity_value` (a company's CIK), in Qdrant
+  and in the local index.
+- **BM25 sparse encoder** (`rag_engine.sparse`: `SparseEncoder`, `FastembedBm25`, `SparseModel`, `SPARSE_MODELS`; settings `RAG_ENGINE_SPARSE_MODEL`, default `Qdrant/bm25`, and `RAG_ENGINE_SPARSE_MODEL_REVISION`): fills the `bm25` sparse vector of a hybrid collection (server-side IDF). Passages carry the saturated term frequency (`passage_embed`), queries a weight of 1.0 per term (`query_embed`), same tokenisation (language `english` by default, `k`, `b`, `avg_len` are keywords). The files fastembed reads (`config.json` and the stopword lists) are pinned to revision `22b8d2af71a76161e18dd432d2cee0eefa66e412` and checked by SHA-256 and size before they are read, like the dense ONNX files.
+- **Split tables keep their year row (v2)** (`ChunkingOptions.repeat_first_row_when_blank_header`, bounded by `repeat_head_max_rows` and `repeat_head_max_tokens`; `True`, `3` and `120` in `v2()`, off in v1): when a table split under the token cap has a blank header row (MarkItDown's tables of converted filings), pieces now repeat the head rows through the years row (`19xx`/`20xx`) after the separator; the repeated copies count against `max_chunk_token_count`, and a head over `repeat_head_max_tokens` is not repeated. The two `chunk-split` eval questions are to be re-measured on the pilot. v1 output is unchanged, and so is v2 for any table whose header has a non-blank cell or that is not split.
+- **A BOM or CRLF YAML header no longer makes a heading of its last key** (both profiles): the closing `---` of a header after a byte order mark, or ending in `\r`, is now a thematic break, as it already was without them (0.2.1).
 - **Filings evaluation v2** (`eval/filings_v2.jsonl`, 92 questions; measured with the 0.2.1 chunker fix, v2/section hybrid hit@10 0.741, results in `eval/filings_README.md`): the v1 set audited question by question (`eval/filings_v2_AUDIT.md`) and extended with retrieval-difficulty levels, table spans carrying their year row, two-filing questions, every alternative answering passage of the 20 filings (self-labelled table rows included), French/English twins, two `chunk-loss` questions on text the section cut loses and two `chunk-split` questions whose table row v2 cuts from its years. v1 and its published numbers are unchanged.
 - **Gap spans** (`rag_engine.eval.SPAN_GAP`, `span_held`, `span_parts`): a span holding `[...]` is held by a passage that holds each of its fragments, in order (a table's year row, then its answer row). A span without `[...]` scores exactly as before.
 - **Two optional question fields** (`rag_engine.eval`, read by `evaluate_passages` only): `span_match` (`"any"`, the default and the 0.2.0 behaviour, or `"all"`: every span, or every group of alternative spans written as a list inside `expected_spans`, must be found among the first `k` passages; `Question.span_groups`) and `difficulty` (`"easy"`, `"medium"`, `"hard"`). `PassageResult` carries `difficulty` and `language`; `PassageReport.groups(attribute)` splits a report by kind, difficulty or language. Existing question files load and score as before.

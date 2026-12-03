@@ -13,6 +13,7 @@ store loads them, although the engine does not ask for them.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import logging
 import math
 import os
@@ -31,9 +32,12 @@ from rag_engine.schema import DATE_KEYS, DERIVED_KEYS, PAYLOAD_INDEXES, RESERVED
 
 __all__ = [
     "AUTH_STATUSES",
+    "COMPANY_INDEXES",
     "DEFAULT_TIMEOUT",
     "DEFAULT_URL_PORT",
     "DISTANCE",
+    "SINGLE",
+    "CollectionLayout",
     "CollectionMismatchError",
     "CollectionNotFoundError",
     "DateFieldsError",
@@ -52,6 +56,60 @@ DISTANCE = models.Distance.COSINE
 #: Seconds a request may take when nothing else is said: the default of ``Settings.qdrant_timeout``.
 DEFAULT_TIMEOUT = 60
 DEFAULT_URL_PORT = 6333
+
+#: The layout of today's collections: one unnamed dense vector (``layout=None``).
+SINGLE = None
+
+#: Payload indexes of the company-filings collections, in the shape of
+#: :data:`rag_engine.schema.PAYLOAD_INDEXES`; pass them to :meth:`QdrantStore.ensure_payload_indexes`.
+#: The list is complete on its own (it replaces the default list there): it holds ``doc_id``, which
+#: ``existing_doc_ids``, ``set_payload`` and the eval gate filter on, and ``date``, the legacy leg of
+#: a date bound, besides the company fields.
+COMPANY_INDEXES: tuple[tuple[str, str], ...] = (
+    ("doc_id", "keyword"),
+    ("entity_value", "keyword"),
+    ("doc_type", "keyword"),
+    ("sec_form", "keyword"),
+    ("section", "keyword"),
+    ("section_kind", "keyword"),
+    ("language", "keyword"),
+    ("date", "datetime"),
+    ("date_start", "datetime"),
+    ("date_end", "datetime"),
+    ("accepted_at", "datetime"),
+    ("year", "integer"),
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class CollectionLayout:
+    """Hybrid layout of a collection: a named dense vector, an optional named sparse vector.
+
+    ``dense`` and ``sparse`` are the vector names (``sparse=None``: no sparse vector). The
+    sparse vector uses the IDF modifier. ``quantization`` is ``None`` or ``"int8"`` (scalar
+    quantisation, kept in RAM when ``quantization_always_ram``); any other value is a
+    ``ValueError``. ``vectors_on_disk``, ``payload_on_disk`` and ``sparse_index_on_disk`` choose where the
+    dense vectors, the payload and the sparse index are stored. Without a layout (:data:`SINGLE`)
+    a collection has one unnamed vector.
+    """
+
+    dense: str = "dense"
+    sparse: str | None = "bm25"
+    quantization: str | None = "int8"
+    quantization_always_ram: bool = True
+    vectors_on_disk: bool = True
+    payload_on_disk: bool = True
+    sparse_index_on_disk: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.dense, str) or not self.dense:
+            raise ValueError(f"dense must be a non-empty vector name, got {self.dense!r}")
+        if self.sparse is not None and (not isinstance(self.sparse, str) or not self.sparse):
+            raise ValueError(f"sparse must be None or a non-empty vector name, got {self.sparse!r}")
+        if self.sparse == self.dense:
+            raise ValueError(f"dense and sparse vectors cannot share the name {self.dense!r}")
+        if self.quantization not in (None, "int8"):
+            raise ValueError(f"quantization must be None or 'int8', got {self.quantization!r}")
 
 
 class StoreError(RagEngineError):
@@ -277,7 +335,10 @@ class QdrantStore:
     then built, and ``host`` / ``port`` are the ones given explicitly, else ``None``: the store
     cannot know where an injected client points to. With an injected client and no
     ``settings``, the environment is not read at all: there is no connection to configure,
-    and the batch size is the built-in default (``Settings.batch_size``).
+    and the batch size is the built-in default (``Settings.batch_size``). An injected client is
+    treated as a server, even ``QdrantClient(path=...)`` or ``QdrantClient(":memory:")``: a
+    hybrid layout check then expects every setting a server reports (quantisation,
+    ``on_disk_payload``). Build a store on local mode with :meth:`local` for the local tolerance.
 
     An IPv6 address is accepted bare or in square brackets (``::1``, ``[::1]``); ``host``
     shows it bare, and the client receives it in brackets.
@@ -309,6 +370,10 @@ class QdrantStore:
         # One read of a collection's schema at a time: the searches that arrive meanwhile wait
         # for it when nothing is known yet, and use the last answer otherwise.
         self._date_intervals_reading: dict[str, threading.Lock] = {}
+        # True for a store built by ``local()``: qdrant-client's local mode keeps no quantisation
+        # nor ``on_disk_payload`` (it does keep the sparse index placement), so the absence of a
+        # setting is not a mismatch there.
+        self._local = False
         if client is not None:
             # Nothing to connect to: the environment is not read, so a variable that has
             # nothing to do with this store (a bad QDRANT_PORT, say) cannot make it fail.
@@ -402,7 +467,9 @@ class QdrantStore:
                     "client: close it there first (local mode allows one client per folder)"
                 ) from exc
             raise
-        return cls(client=client)
+        store = cls(client=client)
+        store._local = True
+        return store
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(host={self._host!r}, port={self._port!r}, https={self._https!r})"
@@ -441,8 +508,10 @@ class QdrantStore:
             _raise_auth(exc)
             raise
 
-    def check_collection(self, name: str, dim: int) -> None:
-        """Check that ``name`` exists with one unnamed cosine vector of size ``dim``. Reads only.
+    def check_collection(self, name: str, dim: int, *, layout: CollectionLayout | None = None) -> None:
+        """Check that ``name`` exists as one unnamed cosine ``dim``-d vector, or as the hybrid ``layout``.
+
+        Reads only.
 
         The check of a reader: a search service calls it once when it starts, with the
         dimension of its embedder, and then knows that its queries can be answered. It
@@ -459,6 +528,14 @@ class QdrantStore:
           not accept, a collection deleted between the two requests) is raised as the client
           raised it. No failure is ever read as "the collection is absent".
 
+        With a ``layout`` (:class:`CollectionLayout`) the collection must instead have the named
+        dense vector (size ``dim``, cosine, placed as the layout says) and, when the layout has
+        one, the named sparse vector (IDF modifier); the quantisation, ``on_disk_payload`` and sparse
+        index placement are compared too; only a store built by :meth:`local` tolerates the absence
+        of one (qdrant-client's local mode keeps no quantisation nor ``on_disk_payload``; the
+        sparse index placement it keeps is compared). A single-vector
+        collection is then a mismatch, as is a hybrid one checked without a layout.
+
         ``dim`` must be an integer >= 1, else ``ValueError``, raised before any request.
         """
         _positive_int("dim", dim)
@@ -468,10 +545,10 @@ class QdrantStore:
                 f"collection {name!r} does not exist on the Qdrant server (a writer creates it with "
                 "ensure_collection; this check never does)"
             )
-        _check_vectors(name, dim, info.config.params.vectors)
+        _check_vectors(name, dim, info.config.params.vectors, layout, info.config, self._local)
 
-    def ensure_collection(self, name: str, dim: int) -> None:
-        """Make sure ``name`` exists with one unnamed cosine vector of size ``dim``.
+    def ensure_collection(self, name: str, dim: int, *, layout: CollectionLayout | None = None) -> None:
+        """Make sure ``name`` exists with one unnamed cosine vector of size ``dim``, or the hybrid ``layout``.
 
         The method of a writer: it creates the collection when it is missing, which a
         read-only API key is refused (:class:`QdrantAuthError`). A reader calls
@@ -492,32 +569,48 @@ class QdrantStore:
         Existence is asked with the client's ``collection_exists``, which answers a boolean;
         the store does not interpret an error or its message. Qdrant has that question since
         1.8: an older server answers 404, which is raised like any other error.
+
+        With a ``layout`` (:class:`CollectionLayout`) the collection is created with the named
+        dense vector, the optional sparse vector, the scalar quantisation and the on-disk
+        settings of the layout, and an existing one is checked against it as in
+        :meth:`check_collection`: vector names, size, distance, on-disk placement, sparse vector
+        with the IDF modifier and its index placement, the quantisation and ``on_disk_payload``
+        (a collection without quantisation is a mismatch, except in local mode).
         """
         _positive_int("dim", dim)
         info = self._read_collection(name)
         if info is not None:
-            _check_vectors(name, dim, info.config.params.vectors)
+            _check_vectors(name, dim, info.config.params.vectors, layout, info.config, self._local)
             return
-        info = self._create(name, dim)
+        info = self._create(name, dim, layout)
         if info is not None:
-            _check_vectors(name, dim, info.config.params.vectors)
+            _check_vectors(name, dim, info.config.params.vectors, layout, info.config, self._local)
             logger.info(
                 "Create of Qdrant collection %r reported an error, but the collection exists and matches",
                 name,
             )
 
-    def _create(self, name: str, dim: int) -> Any:
+    def _create(self, name: str, dim: int, layout: CollectionLayout | None = None) -> Any:
         """Create the collection.
 
         Returns ``None``, or the collection found after a failed creation: who created it
         (another process, or our own request despite its error) cannot be told.
         """
-        logger.info("Creating Qdrant collection %r (dim=%d, %s)", name, dim, DISTANCE.value)
+        logger.info(
+            "Creating Qdrant collection %r (dim=%d, %s%s)",
+            name,
+            dim,
+            DISTANCE.value,
+            "" if layout is None else f", {layout}",
+        )
         try:
-            self._client.create_collection(
-                collection_name=name,
-                vectors_config=models.VectorParams(size=dim, distance=DISTANCE),
-            )
+            if layout is None:
+                self._client.create_collection(
+                    collection_name=name,
+                    vectors_config=models.VectorParams(size=dim, distance=DISTANCE),
+                )
+            else:
+                self._client.create_collection(**_layout_arguments(name, dim, layout))
             return None
         except Exception as exc:  # noqa: BLE001 - re-raised below unless the collection now exists
             _raise_auth(exc)
@@ -802,14 +895,17 @@ class QdrantStore:
     def query(
         self,
         collection: str,
-        vector: Sequence[float],
+        vector: Sequence[float] | models.SparseVector,
         *,
         query_filter: models.Filter | None = None,
         limit: int,
+        using: str | None = None,
     ) -> list[Any]:
         """The ``limit`` points of ``collection`` closest to ``vector``, best first.
 
-        One request: a dense search on the unnamed vector, restricted to the points that pass
+        One request: a dense search on the unnamed vector (or, with ``using``, on the named
+        vector of that name; ``vector`` is then a :class:`~qdrant_client.models.SparseVector`
+        for a sparse one), restricted to the points that pass
         ``query_filter`` when one is given. The points come with their payload and their
         score, without their vector. ``limit`` must be an integer >= 1, else ``ValueError``.
 
@@ -827,11 +923,12 @@ class QdrantStore:
         try:
             response = self._client.query_points(
                 collection_name=collection,
-                query=list(vector),
+                query=vector if isinstance(vector, models.SparseVector) else list(vector),
                 query_filter=query_filter,
                 limit=limit,
                 with_payload=True,
                 with_vectors=False,
+                **({} if using is None else {"using": using}),  # the request of a single layout is unchanged
             )
         except Exception as exc:
             _raise_auth(exc)
@@ -947,7 +1044,8 @@ class QdrantStore:
         Refused, before anything is sent:
 
         * a key of :data:`rag_engine.schema.RESERVED_KEYS` (``doc_id``, ``filename``,
-          ``chunk_number``, ``ingestion_date``, ``text``, ``page``), whatever its value:
+          ``chunk_number``, ``ingestion_date``, ``text``, ``page``, ``context``, ``section``,
+          ``section_kind``), whatever its value:
           :class:`ReservedKeyError` naming every such key. They say which chunk a point is
           and where it comes from; only a new ingestion changes them;
         * one of ``date``, ``date_precision``, ``date_start``, ``date_end`` without the three
@@ -1002,6 +1100,47 @@ class QdrantStore:
             raise
         return points
 
+    def delete_other_points(self, collection: str, doc_id: str, keep: Iterable[int]) -> int:
+        """Delete the points of document ``doc_id`` whose id is not in ``keep``; returns how many.
+
+        Re-ingesting a document rewrites it in place: its points are upserted under deterministic
+        ids, then this call removes what an earlier ingestion left beyond them (a filing re-embedded
+        with fewer chunks). Only points whose payload field ``doc_id`` is exactly ``doc_id`` are
+        considered: no other document is ever touched. An empty ``keep`` deletes every point of
+        the document.
+
+        Two requests, both through a filter on ``doc_id`` (fast with its payload index): an exact
+        count, then, when there is something to delete, the deletion, which waits until Qdrant has
+        applied it (``wait=True``). ``doc_id`` must be a non-empty string and ``keep`` integers,
+        else ``ValueError`` before anything is sent. HTTP 401 or 403 is a :class:`QdrantAuthError`;
+        a collection in strict mode without an index on ``doc_id`` is a :class:`MissingIndexError`;
+        any other error is raised as the client raised it.
+        """
+        if not isinstance(doc_id, str) or not doc_id:
+            raise ValueError(f"doc_id must be a non-empty string, got {doc_id!r}")
+        kept = list(keep)
+        if any(isinstance(point, bool) or not isinstance(point, int) for point in kept):
+            raise ValueError(f"keep must hold integer point ids (document {doc_id!r})")
+        selector = models.Filter(
+            must=[models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))],
+            must_not=[models.HasIdCondition(has_id=kept)] if kept else None,
+        )
+        try:
+            found = int(
+                self._client.count(collection_name=collection, count_filter=selector, exact=True).count
+            )
+            if found:
+                self._client.delete(
+                    collection_name=collection,
+                    points_selector=models.FilterSelector(filter=selector),
+                    wait=True,
+                )
+        except Exception as exc:
+            _raise_auth(exc)
+            _raise_missing_index(exc, collection)
+            raise
+        return found
+
     def count(self, collection: str) -> int:
         """Exact number of points in ``collection``."""
         try:
@@ -1011,8 +1150,130 @@ class QdrantStore:
             raise
 
 
-def _check_vectors(name: str, dim: int, vectors: Any) -> None:
-    """Refuse anything but one unnamed vector of size ``dim`` with the expected distance."""
+def _layout_arguments(name: str, dim: int, layout: CollectionLayout) -> dict[str, Any]:
+    """The ``create_collection`` arguments of a hybrid ``layout``."""
+    arguments: dict[str, Any] = {
+        "collection_name": name,
+        "vectors_config": {
+            layout.dense: models.VectorParams(size=dim, distance=DISTANCE, on_disk=layout.vectors_on_disk)
+        },
+        "on_disk_payload": layout.payload_on_disk,
+    }
+    if layout.sparse is not None:
+        arguments["sparse_vectors_config"] = {
+            layout.sparse: models.SparseVectorParams(
+                modifier=models.Modifier.IDF,
+                index=models.SparseIndexParams(on_disk=layout.sparse_index_on_disk),
+            )
+        }
+    if layout.quantization == "int8":
+        arguments["quantization_config"] = models.ScalarQuantization(
+            scalar=models.ScalarQuantizationConfig(
+                type=models.ScalarType.INT8, always_ram=layout.quantization_always_ram
+            )
+        )
+    return arguments
+
+
+def _check_hybrid(
+    name: str, dim: int, vectors: Any, layout: CollectionLayout, config: Any, local: bool = False
+) -> None:
+    """Refuse a collection that is not the hybrid ``layout`` with a dense vector of size ``dim``.
+
+    A real server reports every setting, so an absent one is the default (off): a collection
+    without quantisation is a mismatch when the layout asks for it. With ``local`` (qdrant-client's
+    local mode, which stores no quantisation nor ``on_disk_payload``) an absent setting is not
+    compared; one it reports (the sparse index placement) is.
+    """
+    expected = f"expected the named dense vector {layout.dense!r} ({dim}-d, {DISTANCE.value} distance)"
+    if layout.sparse is not None:
+        expected += f" and the sparse vector {layout.sparse!r}"
+    if not isinstance(vectors, Mapping):
+        found = "a single unnamed vector" if getattr(vectors, "size", None) is not None else "no vector"
+        raise CollectionMismatchError(f"collection {name!r}: {expected}, found {found}")
+    if layout.dense not in vectors:
+        names = ", ".join(repr(key) for key in vectors) or "none"
+        raise CollectionMismatchError(
+            f"collection {name!r}: {expected}, the named vector {layout.dense!r} is missing "
+            f"(found named vectors: {names})"
+        )
+    dense = vectors[layout.dense]
+    if int(dense.size) != dim:
+        raise CollectionMismatchError(
+            f"collection {name!r}: {expected}, found {int(dense.size)}-d vectors in {layout.dense!r}"
+        )
+    if dense.distance != DISTANCE:
+        found = getattr(dense.distance, "value", dense.distance)
+        raise CollectionMismatchError(
+            f"collection {name!r}: {expected}, found {found} distance in {layout.dense!r}"
+        )
+    if bool(getattr(dense, "on_disk", None)) != layout.vectors_on_disk:
+        raise CollectionMismatchError(
+            f"collection {name!r}: {expected}, found on_disk={bool(getattr(dense, 'on_disk', None))} "
+            f"in {layout.dense!r}, expected on_disk={layout.vectors_on_disk}"
+        )
+    params = getattr(config, "params", None)
+    if layout.sparse is not None:
+        sparse = getattr(params, "sparse_vectors", None) or {}
+        if layout.sparse not in sparse:
+            raise CollectionMismatchError(
+                f"collection {name!r}: {expected}, the sparse vector {layout.sparse!r} is missing"
+            )
+        sparse_params = sparse[layout.sparse]
+        modifier = getattr(sparse_params, "modifier", None)
+        if modifier != models.Modifier.IDF:
+            found = "no modifier" if modifier is None else f"modifier {getattr(modifier, 'value', modifier)}"
+            raise CollectionMismatchError(
+                f"collection {name!r}: {expected}, found {found} on {layout.sparse!r}, expected idf"
+            )
+        index_on_disk = getattr(getattr(sparse_params, "index", None), "on_disk", None)
+        if not (local and index_on_disk is None) and bool(index_on_disk) != layout.sparse_index_on_disk:
+            raise CollectionMismatchError(
+                f"collection {name!r}: {expected}, found sparse index on_disk={bool(index_on_disk)} "
+                f"on {layout.sparse!r}, expected on_disk={layout.sparse_index_on_disk}"
+            )
+    payload_on_disk = getattr(params, "on_disk_payload", None)
+    if not (local and payload_on_disk is None) and bool(payload_on_disk) != layout.payload_on_disk:
+        raise CollectionMismatchError(
+            f"collection {name!r}: {expected}, found on_disk_payload={bool(payload_on_disk)}, "
+            f"expected {layout.payload_on_disk}"
+        )
+    quantization = getattr(config, "quantization_config", None)
+    if quantization is None:
+        if layout.quantization is not None and not local:
+            raise CollectionMismatchError(
+                f"collection {name!r}: {expected}, found no quantisation, expected scalar int8"
+            )
+        return
+    scalar = getattr(quantization, "scalar", None)
+    if layout.quantization is None:
+        raise CollectionMismatchError(f"collection {name!r}: {expected}, found a quantisation, expected none")
+    if scalar is None or scalar.type != models.ScalarType.INT8:
+        raise CollectionMismatchError(
+            f"collection {name!r}: {expected}, found a quantisation that is not scalar int8"
+        )
+    if bool(scalar.always_ram) != layout.quantization_always_ram:
+        raise CollectionMismatchError(
+            f"collection {name!r}: {expected}, found quantisation always_ram={bool(scalar.always_ram)}, "
+            f"expected {layout.quantization_always_ram}"
+        )
+
+
+def _check_vectors(
+    name: str,
+    dim: int,
+    vectors: Any,
+    layout: CollectionLayout | None = None,
+    config: Any = None,
+    local: bool = False,
+) -> None:
+    """Refuse anything but one unnamed vector of size ``dim`` with the expected distance.
+
+    With a ``layout``, refuse anything but that hybrid layout instead.
+    """
+    if layout is not None:
+        _check_hybrid(name, dim, vectors, layout, config, local)
+        return
     expected = f"expected a single unnamed {dim}-d vector with {DISTANCE.value} distance"
     if isinstance(vectors, Mapping) and vectors:
         names = ", ".join(repr(key) for key in vectors)

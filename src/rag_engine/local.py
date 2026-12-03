@@ -47,6 +47,7 @@ from .search import (
     SearchError,
     SearchFilters,
     _encodable,
+    _rrf_fuse,
     is_searchable,
     search,
 )
@@ -237,6 +238,7 @@ def _filter_sql(filters: SearchFilters | None) -> tuple[str, list[Any]]:
         (filters.source_codes, "source_code"),
         (filters.doc_types, "doc_type"),
         (filters.languages, "language"),
+        (filters.entity_values, "entity_value"),
     ):
         if values is not None:
             clauses.append(f"{_json(key)} IN (SELECT value FROM json_each(?))")
@@ -625,20 +627,14 @@ def hybrid_search(
 
 def _fuse(dense: list[Hit], lexical: list[_Row], rrf_k: int) -> list[Hit]:
     """Reciprocal Rank Fusion of the dense hits and the FTS rows, best first."""
-    scores: dict[int | str, float] = {}
-    hits: dict[int | str, Hit] = {}
-    for rank, hit in enumerate(dense, start=1):
-        scores[hit.point_id] = scores.get(hit.point_id, 0.0) + 1.0 / (rrf_k + rank)
-        hits.setdefault(hit.point_id, hit)
+    hits = {hit.point_id: hit for hit in reversed(dense)}  # the first occurrence wins
     rows: dict[int | str, _Row] = {}
-    for rank, row in enumerate(lexical, start=1):
-        scores[row.chunk_id] = scores.get(row.chunk_id, 0.0) + 1.0 / (rrf_k + rank)
-        rows.setdefault(row.chunk_id, row)
-    # dict order is first-seen: dense order, then FTS-only order; sorted() is stable.
-    ordered = sorted(scores, key=lambda ident: -scores[ident])
+    for row in reversed(lexical):
+        rows[row.chunk_id] = row
+    ranked = _rrf_fuse([[hit.point_id for hit in dense], [row.chunk_id for row in lexical]], rrf_k)
     return [
-        replace(hits[ident], score=scores[ident]) if ident in hits else _row_hit(rows[ident], scores[ident])
-        for ident in ordered
+        replace(hits[ident], score=score) if ident in hits else _row_hit(rows[ident], score)
+        for ident, score in ranked
     ]
 
 

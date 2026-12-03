@@ -145,7 +145,7 @@ class ChunkingOptions:
     is to be ingested with one set of options; changing them requires a clean re-ingestion of
     the document set. ``ValueError`` for a value that cannot be used.
 
-    The four fields below are off by default: ``ChunkingOptions()`` is the v1 profile, the one
+    The fields below are off by default: ``ChunkingOptions()`` is the v1 profile, the one
     production collections were ingested with, and is byte-for-byte what it was. They make the
     v2 profile (:meth:`v2`) and need a tokenizer (see :func:`chunk_markdown`):
 
@@ -168,6 +168,26 @@ class ChunkingOptions:
       windows of words, the end of a window is repeated at the start of the next, up to this
       many tokens. There is no overlap between the pieces of a table, nor between paragraphs or
       lines packed together; only between the windows of a single block.
+    - ``repeat_first_row_when_blank_header``: when a table is split and its header row is blank
+      (every cell empty or whitespace, as MarkItDown writes the tables of converted filings, whose
+      years sit in the first data rows), the head rows of the table are repeated after the
+      separator line in every piece, so that a row cut from the top of its table keeps its years.
+      The head rows are the leading non-blank data rows up to and including the first one with a
+      year-like cell (``19xx`` or ``20xx`` as a word), looked for in the first
+      ``repeat_head_max_rows`` non-blank rows; blank rows are skipped and never repeated. With no
+      such row there, or with ``repeat_head_max_rows`` unset, the head is the first non-blank row
+      alone (a table whose rows are all blank repeats nothing). The repeated copies count against
+      ``max_chunk_token_count``; they are not counted in ``table_rows_per_chunk``. A piece whose
+      first row does not fit beside the header and the head gets the header alone. A table whose
+      header has a non-blank cell, or that fits whole, is cut as before. Only with
+      ``max_chunk_token_count`` (refused otherwise: there is no table split without it).
+    - ``repeat_head_max_rows``: the most non-blank rows the head may hold (the years row included);
+      ``None``: the first non-blank row alone.
+      Unused without ``repeat_first_row_when_blank_header`` (one switch turns repetition off).
+    - ``repeat_head_max_tokens``: the most tokens the head rows may take (counted by the tokenizer,
+      its special tokens included); a longer head is not repeated, the pieces get the header alone.
+      ``None``: no bound of its own.
+      Unused without ``repeat_first_row_when_blank_header`` (one switch turns repetition off).
     - ``version``: a label of the profile, ``"v1"`` or ``"v2"``, for a collection to record
       what it was ingested with. It changes nothing in the cut, and ``"v1"`` is refused when
       any of the fields above is set, so the label cannot misstate the cut.
@@ -182,6 +202,9 @@ class ChunkingOptions:
     context_header: bool = False
     overlap_tokens: int = 0
     context_max_tokens: int | None = None
+    repeat_first_row_when_blank_header: bool = False
+    repeat_head_max_rows: int | None = None
+    repeat_head_max_tokens: int | None = None
     version: str = "v1"
 
     @classmethod
@@ -196,6 +219,11 @@ class ChunkingOptions:
         - ``overlap_tokens=32``: overlap between the windows of an over-long block.
         - ``context_max_tokens=120``: a quarter of the cap (the most allowed is half), so that the
           context never crowds the text out.
+        - ``repeat_first_row_when_blank_header=True``: a split table with a blank header row repeats
+          its head rows, through the years row of a converted filing's table, in every piece.
+        - ``repeat_head_max_rows=3``: a label row (``Year Ended December 31,``), a unit row and the
+          years row, the most seen in converted 10-Ks.
+        - ``repeat_head_max_tokens=120``: as ``context_max_tokens``, a quarter of the cap.
 
         A collection ingested with v1 needs a clean re-ingestion to move to v2.
         """
@@ -205,6 +233,9 @@ class ChunkingOptions:
             context_header=True,
             overlap_tokens=32,
             context_max_tokens=120,
+            repeat_first_row_when_blank_header=True,
+            repeat_head_max_rows=3,
+            repeat_head_max_tokens=120,
             version="v2",
         )
 
@@ -232,6 +263,8 @@ class ChunkingOptions:
             ("table_rows_per_chunk", 1, True),
             ("overlap_tokens", 0, False),
             ("context_max_tokens", 1, True),
+            ("repeat_head_max_rows", 1, True),
+            ("repeat_head_max_tokens", 1, True),
         ):
             value = getattr(self, name)
             if value is None and nullable:
@@ -261,6 +294,16 @@ class ChunkingOptions:
             raise ValueError("context_max_tokens limits the context: it needs context_header=True")
         if not isinstance(self.context_header, bool):
             raise ValueError(f"context_header must be a bool, got {self.context_header!r}")  # noqa: TRY004
+        if not isinstance(self.repeat_first_row_when_blank_header, bool):
+            raise ValueError(  # noqa: TRY004
+                "repeat_first_row_when_blank_header must be a bool, "
+                f"got {self.repeat_first_row_when_blank_header!r}"
+            )
+        if self.repeat_first_row_when_blank_header and self.max_chunk_token_count is None:
+            raise ValueError(
+                "repeat_first_row_when_blank_header repeats a row in the pieces of a table split under "
+                "the token cap: it needs max_chunk_token_count"
+            )
         if not isinstance(self.version, str) or not self.version.strip():
             raise ValueError(f"version must be a non-empty string, got {self.version!r}")
         if self.version == "v1" and (
@@ -269,6 +312,9 @@ class ChunkingOptions:
             or self.context_header
             or self.overlap_tokens
             or self.context_max_tokens is not None
+            or self.repeat_first_row_when_blank_header
+            or self.repeat_head_max_rows is not None
+            or self.repeat_head_max_tokens is not None
         ):
             raise ValueError(
                 'version "v1" is the profile without any v2 field: set version="v2" (or use v2())'
@@ -454,9 +500,10 @@ def chunk_markdown(
     With a token cap, no chunk has more than ``max_chunk_token_count`` tokens once embedded
     (:attr:`Chunk.embedded_text`, the tokenizer's special tokens included). A chunk under the cap
     is left as ChunkNorris cut it. A longer one is split: a markdown table into pieces that each
-    repeat its header row and separator line, other text by paragraphs, a paragraph longer than
-    the cap by windows of words with ``overlap_tokens`` of overlap. Pieces keep the page of the
-    chunk they come from.
+    repeat its header row and separator line (and its head rows, through the years row, under a
+    blank header, with ``repeat_first_row_when_blank_header``), other text by paragraphs, a
+    paragraph longer than the cap by windows of words with ``overlap_tokens`` of overlap. Pieces
+    keep the page of the chunk they come from.
 
     With ``context_header``, ``title`` is the first element of ``Chunk.context`` (the first
     heading is not repeated when it is the title); without a title the context is the headings.
@@ -513,15 +560,27 @@ def _split_glued_rule(line: str) -> tuple[str, str] | None:
     return line[:run_end], text
 
 
+#: What may stand before the opening ``---`` of a YAML header: whitespace and a byte order mark.
+_BEFORE_YAML = " \t\r\n\ufeff"
+#: The lines that close a YAML header: ``---``, with the ``\r`` of a CRLF text.
+_YAML_CLOSINGS = frozenset({"---", "---\r"})
+
+
 def _yaml_closing_line(text: str) -> int | None:
-    """The index of the line ChunkNorris's ``parse_metadata`` reads as the end of a YAML header."""
-    if not text.startswith("---"):
+    """The index of the line that closes the YAML header ``text`` starts with, ``None`` for none.
+
+    The line ChunkNorris's ``parse_metadata`` reads as the end of a YAML header: the first ``---``
+    line after the opening one. A byte order mark (and whitespace) before the opening ``---``, and
+    the ``\r`` of CRLF line ends, are allowed: ``parse_metadata`` does not see such a header, but
+    :func:`_markdown_for_parser` strips the opening dashes all the same, and the closing line
+    would then make a heading of the last key.
+    """
+    opening = text.lstrip(_BEFORE_YAML)
+    if not opening.startswith("---"):
         return None
     lines = text.split("\n")
-    try:
-        return lines.index("---", 1)
-    except ValueError:
-        return None
+    first = text.count("\n", 0, len(text) - len(opening))
+    return next((index for index in range(first + 1, len(lines)) if lines[index] in _YAML_CLOSINGS), None)
 
 
 def _markdown_for_parser(text: str) -> str:
@@ -858,36 +917,78 @@ def _blocks(body: str) -> list[tuple[str, object]]:
     return blocks
 
 
+def _is_blank_row(line: str) -> bool:
+    """Whether every cell of the table row ``line`` is empty or whitespace (``| | |``)."""
+    cells = line.strip().removeprefix("|").removesuffix("|")
+    return all(not cell.strip() for cell in cells.split("|"))
+
+
+#: A year-like cell value: the test for the row of years that closes the head of a table.
+_YEAR = re.compile(r"\b(19|20)\d\d\b")
+
+
+def _head_rows(header: list[str], rows: list[str], options: ChunkingOptions, count) -> list[int]:
+    """The indexes in ``rows`` of the head rows every piece repeats after the separator; ``[]``: none.
+
+    With ``repeat_first_row_when_blank_header`` and a blank header row: the leading non-blank rows
+    through the first one with a year (within ``repeat_head_max_rows`` non-blank rows), else the
+    first non-blank row alone; ``[]`` when the head takes more than ``repeat_head_max_tokens``.
+    """
+    if not options.repeat_first_row_when_blank_header or not _is_blank_row(header[0]):
+        return []
+    limit = options.repeat_head_max_rows or 1
+    candidates = [index for index, row in enumerate(rows) if not _is_blank_row(row)][:limit]
+    if not candidates:
+        return []
+    through = next((n for n, index in enumerate(candidates, 1) if _YEAR.search(rows[index])), 1)
+    head = candidates[:through]
+    bound = options.repeat_head_max_tokens
+    if bound is not None and count("\n".join(rows[index] for index in head)) > bound:
+        return []
+    return head
+
+
 def _split_table(header: list[str], rows: list[str], fits, count, options: ChunkingOptions) -> list[str]:
-    """Pieces of a table, each starting with its header row and separator line."""
+    """Pieces of a table, each starting with its header row and separator line.
+
+    A piece that starts below the head rows (:func:`_head_rows`) has them after the separator
+    too, when they fit beside the piece's first row; the pieces up to them have them in place.
+    """
     head = "\n".join(header)
     if not fits(head):
         # The header alone is wider than the cap: it cannot be repeated, the table is cut as text.
         return _windows("\n".join([*header, *rows]), fits, count, options.overlap_tokens)
     if not rows:
         return [head]
+    head_rows = _head_rows(header, rows, options, count)
+    repeat_head = "\n".join([head, *(rows[index] for index in head_rows)])
+    after_head = head_rows[-1] if head_rows else len(rows)
     pieces: list[str] = []
     group: list[str] = []
+    group_head = head
     per_chunk = options.table_rows_per_chunk
     header_written = False
 
     def emit() -> None:
         nonlocal header_written
         if group:
-            pieces.append(head + "\n" + "\n".join(group))
+            pieces.append(group_head + "\n" + "\n".join(group))
             group.clear()
             header_written = True
 
-    for row in rows:
-        if not fits(head + "\n" + row):
-            # A row that does not fit even alone: cut as text, without the header.
-            emit()
-            pieces.extend(_windows(row, fits, count, options.overlap_tokens))
-            continue
-        if (per_chunk is not None and len(group) >= per_chunk) or (
-            group and not fits(head + "\n" + "\n".join([*group, row]))
+    for index, row in enumerate(rows):
+        if group and (
+            (per_chunk is not None and len(group) >= per_chunk)
+            or not fits(group_head + "\n" + "\n".join([*group, row]))
         ):
             emit()
+        if not group:
+            lead = repeat_head if index > after_head else head
+            group_head = lead if fits(lead + "\n" + row) else head
+            if not fits(group_head + "\n" + row):
+                # A row that does not fit even alone: cut as text, without the header.
+                pieces.extend(_windows(row, fits, count, options.overlap_tokens))
+                continue
         group.append(row)
     emit()
     if not header_written:

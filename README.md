@@ -72,11 +72,15 @@ The package root exposes only `__version__`. Everything else is imported from it
 |---|---|
 | `rag_engine.config` | `Settings`, `ConfigError`, `valid_ocr_languages`, `DATE_FILTER_MODES` |
 | `rag_engine.schema` | `point_id`, `page_for_id`, `build_payload`, `date_interval`, `date_interval_fields`, `date_fields`, `RESERVED_KEYS`, `DERIVED_KEYS`, `DATE_KEYS`, `DATE_PRECISIONS`, `PAYLOAD_INDEXES`, `PAYLOAD_SCHEMA_VERSION` |
-| `rag_engine.store` | `QdrantStore` (and `QdrantStore.local`), `StoreError`, `QdrantAuthError`, `CollectionMismatchError`, `CollectionNotFoundError`, `ReservedKeyError`, `DateFieldsError`, `MissingIndexError`, `IndexLocked`, `DEFAULT_TIMEOUT` |
+| `rag_engine.store` | `QdrantStore` (and `QdrantStore.local`), `CollectionLayout`, `SINGLE`, `COMPANY_INDEXES`, `StoreError`, `QdrantAuthError`, `CollectionMismatchError`, `CollectionNotFoundError`, `ReservedKeyError`, `DateFieldsError`, `MissingIndexError`, `IndexLocked`, `DEFAULT_TIMEOUT` |
 | `rag_engine.embedding` | `ModelSpec`, `Embedder`, `make_embedder`, `TorchEmbedder`, `OnnxEmbedder`, `FakeEmbedder`, `BaseEmbedder`, `detect_device`, `cosine_parity`, `ONNX_MODELS`, `OnnxModel`, `ONNX_BATCH_SIZE`, `ModelIntegrityError`, `ModelDownloadError` |
+| `rag_engine.sparse` | `SparseEncoder`, `FastembedBm25`, `SparseModel`, `SPARSE_MODELS` |
 | `rag_engine.chunking` | `chunk_file`, `chunk_markdown`, `load_tokenizer`, `Chunk`, `ChunkingOptions`, `UnsupportedFormatError`, `ocr_available`, `check_ocr_languages`, `SUPPORTED_EXTENSIONS`, `OCR_MODES` |
 | `rag_engine.ingest` | `ingest_document`, `IngestResult` |
-| `rag_engine.search` | `search`, `SearchFilters`, `Hit`, `SearchError`, `is_searchable`, `QUERY_NORMALIZATION`, `DATE_FILTER_MODES` |
+| `rag_engine.coverage` | `missing_lines`, `checked_lines`, `CoverageError` |
+| `rag_engine.sections` | `section_points`, `Section`, `SectionPoints`, `SECTION_KINDS` |
+| `rag_engine.spool` | `write_spool`, `read_spool`, `load_spool`, `SpoolError`, `SPOOL_FORMAT`, `SPOOL_REASONS` |
+| `rag_engine.search` | `search`, `SearchFilters`, `Hit`, `SearchError`, `is_searchable`, `QUERY_NORMALIZATION`, `DATE_FILTER_MODES`, `SEARCH_MODES` |
 | `rag_engine.local` | `LocalIndex`, `hybrid_search`, `fts_query`, `collection_name`, `DEFAULT_CANDIDATES`, `DEFAULT_RRF_K`, `DEFAULT_MAX_TERMS`, `DATE_FILTER_MODE`, `LOCAL_KEYS` |
 | `rag_engine.select` | `select_diverse`, `DEFAULT_THRESHOLD`, `ROLES` |
 | `rag_engine.eval` | `load_questions`, `evaluate`, `format_report`, `Question`, `QuestionSet`, `EvalReport`, `QuestionResult`, `RankedDocument`, `NotInCollection`, `Aggregate`, `Means`, `EssentialAggregate`, `EssentialMeans`, `FilterEffect`, `Abstention`, `TopScores`, `EvalError`, `DEFAULT_K`, `DEFAULT_CHUNK_LIMIT`, `DEFAULT_BOOTSTRAP_RESAMPLES`, `DEFAULT_INTERVAL_MIN_DOCUMENTS`, `DEFAULT_SCORE_LEVELS`, `BOOTSTRAP_SEED`, `INTERVAL_LEVEL`, `BEHAVIORS`, `DEFAULT_BEHAVIOR`, `UNFILTERED_SUFFIX`, `UNFILTERED_TAG`, `QUESTION_FIELDS`, `FILTER_FIELDS`, `evaluate_passages`, `span_hit`, `PassageReport`, `PassageResult`, `PassageAbstention` |
@@ -91,9 +95,9 @@ The package root exposes only `__version__`. Everything else is imported from it
 | `ConfigError` (also a `ValueError`) | `rag_engine.config` | a setting has an invalid value |
 | `StoreError` | `rag_engine.store` | base of the seven below; also raised by `rag_engine.local` for an SQLite failure or a string that cannot be encoded as UTF-8 |
 | `QdrantAuthError` | `rag_engine.store` | Qdrant refuses the API key (HTTP 401 or 403) |
-| `CollectionMismatchError` | `rag_engine.store` | a collection is not one unnamed cosine vector of the expected dimension, or a payload field is indexed with another kind of index |
+| `CollectionMismatchError` | `rag_engine.store` | a collection is not one unnamed cosine vector of the expected dimension (or, checked with a `layout`, not that hybrid layout: named vectors, IDF modifier, placement, quantisation), or a payload field is indexed with another kind of index |
 | `CollectionNotFoundError` | `rag_engine.store` | `check_collection` is asked about a collection that does not exist |
-| `ReservedKeyError` (also a `ValueError`) | `rag_engine.store` | `set_payload` is asked to set a payload key the engine owns (`doc_id`, `filename`, `chunk_number`, `ingestion_date`, `text`, `page`) |
+| `ReservedKeyError` (also a `ValueError`) | `rag_engine.store` | `set_payload` is asked to set a payload key the engine owns (`doc_id`, `filename`, `chunk_number`, `ingestion_date`, `text`, `page`, `context`, `section`, `section_kind`) |
 | `DateFieldsError` (also a `ValueError`) | `rag_engine.store` | `set_payload` is given one of `date`, `date_precision`, `date_start`, `date_end` without the others, or an interval that is not the one of the date: build them with `date_fields` |
 | `MissingIndexError` | `rag_engine.store` | a collection in strict mode refuses a filter on a payload field that has no index (HTTP 400): create the indexes with `ensure_payload_indexes` |
 | `IndexLocked` | `rag_engine.store` | `QdrantStore.local` (or `LocalIndex`) opens a folder another process or client already holds open |
@@ -102,6 +106,8 @@ The package root exposes only `__version__`. Everything else is imported from it
 | `EvalError` (also a `ValueError`) | `rag_engine.eval` | a question file, a question or an evaluation parameter is unusable |
 | `ModelIntegrityError` | `rag_engine.embedding` | a pinned model file has another size or SHA-256 than the table |
 | `ModelDownloadError` | `rag_engine.embedding` | the pinned model files are not in the model cache and cannot be downloaded |
+| `CoverageError` | `rag_engine.coverage` | `section_points` finds a section with more lines held by no chunk than `max_missing_lines`: the filing is refused before anything is embedded |
+| `SpoolError` | `rag_engine.spool` | a spool file is damaged, of an unknown format, or does not fit its target collection (`reason` is one of `SPOOL_REASONS`) |
 
 **Errors that are not `RagEngineError`.** `except RagEngineError` does not catch what the engine lets through unchanged. A service built on the engine meets these:
 
@@ -137,6 +143,13 @@ In qdrant-client's local mode (`QdrantClient(":memory:")`, tests) a missing coll
 | `RAG_ENGINE_BACKEND` | `torch` | Embedding backend, `torch` or `onnx` (case-insensitive); see [Embedding backends](https://github.com/MyOpenFund/rag-engine/blob/main/README.md#embedding-backends) |
 | `RAG_ENGINE_MODEL_CACHE` | none | Directory for model files. Unset leaves the backend default: the Hugging Face cache for `torch`; `FASTEMBED_CACHE_PATH`, or a folder under the system's temporary directory, for `onnx`. **Set it on a server**, to a directory of its own, read-only for the service once filled (see [Embedding backends](https://github.com/MyOpenFund/rag-engine/blob/main/README.md#embedding-backends)) |
 | `RAG_ENGINE_PARITY_MIN` | `0.999` | Smallest cosine accepted between the `torch` and `onnx` vectors of the same text (above 0, at most 1). Read by the parity test only |
+| `RAG_ENGINE_SPARSE_MODEL` | `Qdrant/bm25` | Sparse (BM25) model of the `bm25` vector of a hybrid collection (`rag_engine.sparse.FastembedBm25.from_settings`). Only a model of `rag_engine.sparse.SPARSE_MODELS` loads: its files are pinned to one revision and their SHA-256 checked (`ModelIntegrityError`), fetched into `RAG_ENGINE_MODEL_CACHE` |
+| `RAG_ENGINE_SPARSE_MODEL_REVISION` | the pinned commit of `Qdrant/bm25` | Revision (40 hexadecimal digits) of that model. The encoder refuses any other than the one of `SPARSE_MODELS`, which holds the hashes of that revision only |
+| `RAG_ENGINE_SPARSE_LANGUAGE` | `english` | Language of the BM25 stopwords and stemmer (a language whose stopword file `SPARSE_MODELS` pins). **The five BM25 settings belong to the collection**: passages and queries must be encoded with the same values; `FastembedBm25.parameters` lists them |
+| `RAG_ENGINE_SPARSE_K` | `1.2` | BM25 term-frequency saturation (above 0) |
+| `RAG_ENGINE_SPARSE_B` | `0.75` | BM25 length normalisation (0 to 1) |
+| `RAG_ENGINE_SPARSE_AVG_LEN` | `256` | Average passage length in stemmed non-stopword words, not model tokens (above 0); check the corpus mean before changing it |
+| `RAG_ENGINE_SPARSE_TOKEN_MAX_LENGTH` | `40` | Words longer than this many characters are dropped (at least 1) |
 | `ORT_DISABLE_TELEMETRY` | `1`, set by the engine | Not a setting of the engine: a variable of the ONNX runtime, which sends telemetry to its publisher unless it is `1`. `import rag_engine` sets it to `1` **when it is not set** (`os.environ.setdefault`); a value you set yourself, `0` included, is kept. It is read by the runtime when the runtime is imported; see [Embedding backends](https://github.com/MyOpenFund/rag-engine/blob/main/README.md#embedding-backends), *No telemetry* |
 | `RAG_ENGINE_ONNX_THREADS` | none | Threads the `onnx` backend runs inference on (at least 1). Unset: the ONNX runtime decides, from the cores of the host. **In a container with a CPU limit, set it to the limit**; see [Embedding backends](https://github.com/MyOpenFund/rag-engine/blob/main/README.md#embedding-backends) |
 | `RAG_ENGINE_BATCH_SIZE` | `100` | Points sent to Qdrant per write (at least 1). It sizes the writes only: all the chunks of a document are embedded in one call |
@@ -171,6 +184,8 @@ The API key is never printed: `repr()` and `str()` of a `Settings` show `qdrant_
 | `onnx` | `myopenfund-rag-engine[onnx]` | fastembed, ONNX runtime (CPU), no PyTorch | search: a service embeds its queries without installing PyTorch |
 
 The intended setup is **passages embedded with `torch`, queries embedded with `onnx`**. It is valid only if both backends give the same vector for the same text, so this is measured, not assumed.
+
+**Both sides load the same revision.** For a model of `rag_engine.embedding.ONNX_MODELS`, `make_embedder` gives the `torch` backend the commit the table pins for the `onnx` query side (`TorchEmbedder(spec, revision=...)`, passed to `SentenceTransformer(revision=...)`; sentence-transformers 6.0 to 6.3 take it), so two ingestion hosts whose Hub caches hold different snapshots embed passages from the same files. A model outside the table gets no revision (the repository's default branch), and `make_embedder(settings, revision=...)` overrides either. Every engine embedder (`BaseEmbedder`) exposes `model_revision`, the revision it requested: the pinned commit for a model of the table, `None` when none was requested, or whatever a caller passed (a branch name is not a commit: refuse it where the revision must identify the files). Record that one with the vectors, not the table's; read it with `getattr(embedder, "model_revision", None)` from a third-party `Embedder`. An entry whose files come from another repository (`OnnxModel.hf`) gives the torch side no revision. The `torch` side pins the commit only; its weight files are not hashed as the `onnx` files are.
 
 **Measured parity** for `intfloat/multilingual-e5-base` (repository revision `d128750597153bb5987e10b1c3493a34e5a4502a`, file `onnx/model.onnx`, 1,110,059,084 bytes, SHA-256 `84a4d426f7e87a6bf5bf195f0bae2c4a7d15f675b23ca96f42fab8326d7a77aa`, with the tokenizer and configuration files listed below; fastembed 0.9.1, onnxruntime 1.32.0, torch 2.15.0 CPU, sentence-transformers 6.3.0), on 50 fixed texts in English, French, German, Spanish, Italian and Japanese — single words, an empty string, numbers and identifiers, composed and decomposed accents, texts of about 400 words and of about 900 words (cut at 512 tokens):
 
@@ -259,6 +274,7 @@ One point is one chunk. Its payload is version 2 of the schema (`rag_engine.sche
 | `doc_id` | the engine | the id of the document, first key of the payload |
 | `corpus`, `source_code`, `doc_type`, `title`, `date`, `year`, `language`, `sha256`, `provenance`, and any other key | the caller's `metadata`, copied as given | what the source knows of the document. `date_precision` (`day`, `month`, `year`) and `date_kind` (`meeting`, `publication`, `period`) are such keys: ordinary metadata, not reserved |
 | `filename`, `chunk_number`, `ingestion_date`, `text`, `page` (absent for a format without pages) | the engine | which chunk the point is and where it comes from |
+| `section`, `section_kind`; and `source_url` for a section that has its own `url` | `rag_engine.sections.section_points` only | the section of a filing the chunk belongs to (`"Item 7"`, `"EX-31"`) and its kind. A `Section(..., url=...)` (an exhibit filed as a document of its own) replaces, on its points only, the `source_url` of the metadata with its own, in the same place in the payload: `source_url` is the source document of the section, `document_url` stays the filing's primary document. Without a `url` the metadata's `source_url` is kept |
 | `date_start`, `date_end` (**new in version 2**; absent without a readable `date`) | the engine, from `date` and `date_precision` | the first and the last day the document is dated to |
 
 **The interval.** A producer that knows a document to the month or to the year only stores the first day of the period in `date` and says so in `date_precision`. `rag_engine.schema.date_interval(date, date_precision)` turns the two into the interval a search compares with its bounds:
@@ -282,6 +298,10 @@ Both are RFC 3339 strings at midnight UTC, and **`date_end` is the last day itse
 None of these comes from a producer of the corpus; a source that writes one should be corrected rather than relied on.
 
 `date_start` and `date_end` cannot be given in the metadata (`rag_engine.schema.DERIVED_KEYS`): a pair that disagreed with `date` would make a search answer two ways.
+
+### Re-ingesting a document in place
+
+`QdrantStore.delete_other_points(collection, doc_id, keep)` deletes the points of one document whose id is not in `keep` and returns how many. `rag_engine.spool.load_spool` calls it after its upsert, so a filing re-embedded with fewer chunks leaves no stale tail: one spool holds all the points of one document, and loading a second spool with the same `doc_id` replaces the first. If the delete fails, the new points are written and the stale tail remains; loading the same spool again finishes the job. Only points whose `doc_id` matches are touched.
 
 ### Correcting the payload of a document
 
@@ -365,7 +385,7 @@ qdrant-client's local mode (`QdrantClient(":memory:")`) keeps no payload index: 
 
 ## Searching
 
-`search` (in `rag_engine.search`, base install) embeds a query, asks Qdrant for the closest chunks that pass the filters, and returns them as `Hit` objects, best first. It is one dense cosine search; several chunks of one document may come back, nothing is grouped.
+`search` (in `rag_engine.search`, base install) embeds a query, asks Qdrant for the closest chunks that pass the filters, and returns them as `Hit` objects, best first. By default it is one dense cosine search (hybrid search: see below); several chunks of one document may come back, nothing is grouped.
 
 Like `ingest_document`, `search` reads no settings and no environment variable. The caller builds everything from `Settings.from_env()` and passes it on, the two limits included: without `limit=settings.search_limit` and `max_limit=settings.search_max_limit`, the limits are the built-in 10 and 50, whatever `RAG_ENGINE_SEARCH_LIMIT` and `RAG_ENGINE_SEARCH_MAX_LIMIT` say. The same goes for `date_filter_mode`, `date_filter_refresh` and `date_filter_retry` (built-in `auto`, 300 and 30 seconds).
 
@@ -409,7 +429,7 @@ for hit in hits:
 | `check_collection` raises | When |
 |---|---|
 | `CollectionNotFoundError` | the collection does not exist (it is not created) |
-| `CollectionMismatchError` | it is not one unnamed vector of that dimension compared by cosine: another dimension, another distance (Dot, Euclid, Manhattan), named vectors, no dense vector |
+| `CollectionMismatchError` | it is not one unnamed vector of that dimension compared by cosine: another dimension, another distance (Dot, Euclid, Manhattan), named vectors, no dense vector. With `layout=` (a hybrid collection), it is not that layout: the named dense and sparse vectors, the IDF modifier, on-disk placement, quantisation |
 | `QdrantAuthError` | the API key is refused (HTTP 401 or 403) |
 | the error of the Qdrant client | anything else: an unreachable server, a timeout, a server error |
 
@@ -440,6 +460,7 @@ The keys are the field names below. A missing key and a `null` both mean "not se
 | `date_from`, `date_to` | `date_start` and `date_end`, or `date` (see below) | a `datetime.date`, or a string written exactly `YYYY-MM-DD` |
 | `include_undated` | none | `True` or `False` (the default); a JSON `true` or `false`, never `1` or `"true"` |
 | `corpus` | `corpus` | one non-blank string |
+| `entity_values` | `entity_value` | a list of non-blank strings, matched exactly: the entity a document is about (a company's CIK in the company-filings collections) |
 
 - Fields are combined with **AND**; the values of one list with **OR**.
 - `None` (the default) is the only way to write "no restriction". **An empty list is refused**: it could mean "match nothing" as well as "match everything", and the two give opposite results.
@@ -475,6 +496,8 @@ With one bound only, the conditions on the other bound are left out. The overlap
 **Query normalisation.** The chunker stores the text of the chunks in Unicode NFKD (accents and other marks as separate characters), and that text is what was embedded. `search` therefore puts the query in NFKD too before embedding it (`normalize_query=True`, the default). For French, German, Spanish or Greek the tokenizer of `intfloat/multilingual-e5-base` gives the same tokens for both forms, so nothing changes. For Japanese (voiced kana), Korean and Vietnamese it does not: typed as usual (NFC), `デフレ脱却` is cut into `デ`, `フレ`, `脱`, `却`, while the stored text was cut into `テ`, `゙`, `フレ`, `脱`, `却`; only the NFKD query gives the tokens of the passages. `normalize_query=False` embeds the query as typed; it is for a collection whose passages were embedded in another form. This is a parameter of `search`, not a setting.
 
 **Errors.** `SearchError` (a `ValueError` and a `RagEngineError`) for a bad argument or filter, raised before anything is embedded or sent. A refused API key is a `QdrantAuthError`. Everything else — an error of the embedder, a missing collection, an unreachable server — reaches the caller unchanged: see "Errors that are not `RagEngineError`" under [Public API](https://github.com/MyOpenFund/rag-engine/blob/main/README.md#public-api). A request waits at most the timeout of the store (`RAG_ENGINE_QDRANT_TIMEOUT`, 60 seconds by default; a search service usually wants less).
+
+**Hybrid search.** On a collection with named vectors (a `CollectionLayout` with a `bm25` sparse vector), `search(..., mode="hybrid", layout=layout, sparse=encoder, candidates=50, rrf_k=60)` sends two requests with the same filters, a dense one (`using=layout.dense`) and a BM25 one (`using=layout.sparse`, the vector of `encoder.encode_query`), each for `candidates` points. It fuses them on the client by Reciprocal Rank Fusion (`sum(1 / (rrf_k + rank))`, ties in dense then sparse order) and keeps `limit` hits: the same rule as `rag_engine.local.hybrid_search`, whose lexical candidates come from SQLite FTS5 instead. **`Hit.score` is then the fused score, not a cosine similarity.** A query with no BM25 term sends no BM25 request and returns the dense order. `mode="hybrid"` without a layout that has a sparse vector, or without an encoder, is a `SearchError`. `mode="dense"` (the default) with a `layout` queries `layout.dense`; without one, the unnamed vector, as before.
 
 **Versions.** Search uses Qdrant's query API: qdrant-client 1.10 or later, and a Qdrant server 1.10 or later.
 
@@ -617,6 +640,22 @@ print(report.format())  # report.to_dict() for JSON
 
 `run(question)` returns the passages best first, from any retrieval. A passage is a hit when `span_hit` finds a span in it (NFKD, case, white space and typography folded) and it comes from one of the question's `expected_doc_ids`. Intervals resample the questions (`bootstrap_resamples`, default 1000) and are given from `interval_min_questions` (default 20) questions up. A question that abstains is searched and reported apart (`PassageAbstention`), never scored. The filings set (`eval/filings_v1.jsonl`), its checker, its measurement script, its provisional results and their caveats are described in [eval/filings_README.md](https://github.com/MyOpenFund/rag-engine/blob/main/eval/filings_README.md).
 
+**The passage gate against a Qdrant collection.** `scripts/filings_eval.py` also scores the filings set on a collection that already exists, such as the production hybrid collection `company-e5b-v2`, with the same `evaluate_passages` and span rules (only the retrieval changes; the script never creates or writes the collection):
+
+```
+python scripts/filings_eval.py eval/filings_v2.jsonl --qdrant-collection company-e5b-v2 \
+    --doc-id-map eval/filings_v2_doc_ids.json --mode all --filters all --json out.json
+```
+
+The store, the dense model and the BM25 encoder come from `Settings.from_env()`. `--doc-id-map` maps each eval document id to its production `doc_id` (a hit counts when its payload `doc_id` is the mapped id of an expected filing); a map with a `null`, or a mapped filing with no point in the collection, is refused before any search. `--mode` is `hybrid` (default), `dense` or `all`; `--filters` is `none` (default), `cik` (`SearchFilters.entity_values`, the CIKs of the question's expected filings), `cik+year` (plus their filing years as date bounds) or `all`. Two gates read hybrid hit@10 without filters, and both are printed (`GATE like-for-like: PASS (hit@10 0.753 >= 0.711) n=85 k=10`, with a `WARNING:` line when `k` or the question file is not the one the 0.741 was measured on):
+
+| Gate | Threshold (options, defaults) | Run it applies to |
+|---|---|---|
+| `like-for-like` | `--gate-min-hit10` 0.741 minus `--gate-tolerance` 0.03 = 0.711 | the 20 eval filings alone, primary documents, five-Item cut, title `filing_title`: isolates the Qdrant BM25 backend from SQLite FTS5 |
+| `full` | `--gate-full-min` 0.65 | the production configuration inside the big collection, every other filing a distractor |
+
+`--gate` (default `like-for-like`) chooses the gate that sets the exit code: **0** when it passes, **4** when it fails, **2** when the run is refused, with one line on stderr (bad arguments, an unusable question file or doc-id map, a mapped filing absent from the collection, a missing collection, a refused key). The gate thresholds and tolerance must be numbers >= 0; `--gate-reference-sha256` (the question file the 0.741 was measured on) takes 12 to 64 hex digits. The JSON rows keep the shape of the local runs and add `collection`, `mode`, `filters` and `gate` (on the gated row). [eval/filings_README.md](https://github.com/MyOpenFund/rag-engine/blob/main/eval/filings_README.md) has the details.
+
 ## Supported formats and OCR
 
 `chunk_file(path, *, ocr="auto", ocr_languages="eng", options=None, tokenizer=None)` (in `rag_engine.chunking`, extra `ingest`) reads one file and returns its chunks in document order, each with its `text` and its `page`. The format is chosen by the file extension, whatever its case; `SUPPORTED_EXTENSIONS` lists them.
@@ -683,9 +722,12 @@ Differences from the old engine:
 | `context_header` | `False` | `True` | Each chunk carries `context`, its path of headings, and the heading lines at the top of its text are dropped. |
 | `overlap_tokens` | `0` | `32` | Overlap between the windows of one over-long block (a paragraph, a line, a table row). |
 | `context_max_tokens` | `None` | `120` | Most tokens a context may take; at most half of the cap, only with `context_header`. |
+| `repeat_first_row_when_blank_header` | `False` | `True` | A split table whose header row is blank (every cell empty, as MarkItDown writes a filing's tables) repeats its head rows after the separator in every piece: the leading non-blank rows through the first with a year (`19xx`/`20xx`), else the first non-blank row. Counts against the cap. Only with `max_chunk_token_count`. |
+| `repeat_head_max_rows` | `None` | `3` | Most non-blank rows the repeated head may hold, the years row included; `None`: the first non-blank row alone. Unused without `repeat_first_row_when_blank_header`. |
+| `repeat_head_max_tokens` | `None` | `120` | Most tokens the repeated head may take; a longer head is not repeated (the header alone). Unused without `repeat_first_row_when_blank_header`. |
 | `version` | `"v1"` | `"v2"` | A label for a collection to record; `"v1"` is refused when any field above is set. |
 
-Over the cap, a table is cut into pieces that each repeat its header row and separator line, other text by paragraphs, a paragraph longer than the cap by windows of words. A chunk has `context` (`"<title> › <h1> › <h2> …"`, `None` without `context_header`) and `embedded_text` (the context, a blank line and the text): embed and count tokens on `embedded_text`.
+Over the cap, a table is cut into pieces that each repeat its header row and separator line (and, in v2, its head rows through the years row under a blank header), other text by paragraphs, a paragraph longer than the cap by windows of words. A chunk has `context` (`"<title> › <h1> › <h2> …"`, `None` without `context_header`) and `embedded_text` (the context, a blank line and the text): embed and count tokens on `embedded_text`.
 
 ```python
 from rag_engine.chunking import ChunkingOptions, chunk_file, chunk_markdown, load_tokenizer

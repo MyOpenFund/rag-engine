@@ -22,6 +22,13 @@ Keys written by the engine (``RESERVED_KEYS``; caller metadata may not set them)
 - ``text``: the text of the chunk.
 - ``page``: page the chunk starts on. Absent for formats without pages
   (markdown, plain text, ...); never written as null or 0 in that case.
+- ``context``: the title and headings above the chunk, ``"<title> › <h1> › …"``, under
+  chunking v2 only (it is embedded with the text). Absent under v1, never written as null.
+- ``section``, ``section_kind``: the section of a filing the chunk belongs to (``"Item 7"``,
+  ``"EX-31"``) and its kind (``"item"``, ``"exhibit"``, ``"other"``), written by
+  ``rag_engine.sections.section_points`` only. Absent on any other point.
+  ``section_points`` also writes a section's own ``url`` (``Section.url``) as the ``source_url``
+  of its points, in the place of the metadata's; ``source_url`` itself stays caller metadata.
 
 Keys copied from the caller's metadata. The engine does not change them; the
 MyOpenFund vault source provides these today, each one left out when the vault
@@ -99,7 +106,17 @@ __all__ = [
 #: The version of the payload layout this module writes: 1 plus ``date_start`` and ``date_end``.
 PAYLOAD_SCHEMA_VERSION = 2
 
-RESERVED_KEYS: tuple[str, ...] = ("doc_id", "filename", "chunk_number", "ingestion_date", "text", "page")
+RESERVED_KEYS: tuple[str, ...] = (
+    "doc_id",
+    "filename",
+    "chunk_number",
+    "ingestion_date",
+    "text",
+    "page",
+    "context",
+    "section",
+    "section_kind",
+)
 
 #: The keys the engine computes from the metadata (:func:`date_interval`), in payload order.
 #: Caller metadata may not set them at ingestion. They are not reserved for
@@ -364,6 +381,7 @@ def build_payload(
     ingestion_date: str,
     text: str,
     page: int | None,
+    context: str | None = None,
 ) -> dict[str, Any]:
     """Return the schema v2 payload of one chunk as a new dict.
 
@@ -398,6 +416,8 @@ def build_payload(
         "ingestion_date": ingestion_date,
         "text": text,
     }
+    if context is not None:
+        payload["context"] = context
     if page is not None:
         payload["page"] = page
     interval = date_interval(metadata.get("date"), metadata.get("date_precision"))

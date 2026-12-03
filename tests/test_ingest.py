@@ -110,7 +110,7 @@ def setup():
 def stub_chunker(monkeypatch, chunks, calls: list | None = None):
     """Make ``ingest_document`` see ``chunks`` (a list, or an exception to raise) for any file."""
 
-    def chunk_file(path, *, ocr="auto", ocr_languages="eng", options=None):
+    def chunk_file(path, *, ocr="auto", ocr_languages="eng", options=None, tokenizer=None):
         if calls is not None:
             calls.append((path, ocr, ocr_languages, options))
         if isinstance(chunks, BaseException):
@@ -786,16 +786,51 @@ def test_the_golden_default_ocr_mode_gives_the_same_points_on_a_host_without_ocr
     ]
 
 
-@pytest.mark.parametrize(
-    "options",
-    [ChunkingOptions.v2(), ChunkingOptions(context_header=True, version="v2"), ChunkingOptions(version="v3")],
-    ids=["v2", "v2-context", "other-label"],
-)
-def test_a_chunking_profile_other_than_v1_is_refused_before_anything_is_read(setup, monkeypatch, options):
-    # ingest_document writes chunk.text only: a v2 chunk would lose its context (the headings
-    # its own text no longer carries). v2 ingestion comes with the re-ingestion of a collection.
-    stub_chunker(monkeypatch, THREE, setup.chunk_calls)
-    with pytest.raises(ValueError, match=r'chunking_options.version must be "v1"'):
-        setup.ingest(chunking_options=options)
+class WordTokenizer:
+    """One token per whitespace word, plus two special tokens."""
+
+    def encode(self, text: str) -> list[int]:
+        return [0] * (len(text.split()) + 2)
+
+
+V2_CHUNKS = [Chunk("Revenue grew.", None, "Report › Item 7"), Chunk("No heading above.", None, None)]
+
+
+def test_a_v2_profile_without_a_tokenizer_is_refused_before_anything_is_read(setup, monkeypatch):
+    stub_chunker(monkeypatch, V2_CHUNKS, setup.chunk_calls)
+    with pytest.raises(ValueError, match="tokenizer"):
+        setup.ingest(chunking_options=ChunkingOptions.v2())
     assert setup.chunk_calls == []
     assert setup.untouched
+
+
+def test_an_unknown_profile_label_is_refused_before_anything_is_read(setup, monkeypatch):
+    stub_chunker(monkeypatch, THREE, setup.chunk_calls)
+    with pytest.raises(ValueError, match=r'chunking_options.version must be "v1" or "v2"'):
+        setup.ingest(chunking_options=ChunkingOptions(version="v3"))
+    assert setup.chunk_calls == []
+    assert setup.untouched
+
+
+def test_v2_writes_context_and_embeds_it_with_the_text(setup, monkeypatch):
+    stub_chunker(monkeypatch, V2_CHUNKS)
+    setup.ingest(
+        "report.md", chunking_options=ChunkingOptions.v2(), tokenizer=WordTokenizer(), ingestion_date=WHEN
+    )
+    first, second = setup.client.written
+    assert first.payload["context"] == "Report › Item 7"
+    assert first.payload["text"] == "Revenue grew."
+    assert "context" not in second.payload
+    assert setup.embedder.passage_calls == [["Report › Item 7\n\nRevenue grew.", "No heading above."]]
+
+
+def test_v1_writes_no_context_key(setup, monkeypatch):
+    stub_chunker(monkeypatch, THREE)
+    setup.ingest(ingestion_date=WHEN)
+    assert all("context" not in point.payload for point in setup.client.written)
+
+
+def test_metadata_cannot_set_context(setup, monkeypatch):
+    stub_chunker(monkeypatch, THREE)
+    with pytest.raises(ValueError, match="context"):
+        setup.ingest(metadata={**METADATA, "context": "x"})

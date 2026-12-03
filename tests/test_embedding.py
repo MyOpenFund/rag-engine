@@ -10,6 +10,7 @@ comparison of the two real backends, and the check of the pinned ONNX file, are 
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import logging
 import os
@@ -396,6 +397,26 @@ def test_explicit_device_wins_and_skips_detection(stubs, monkeypatch):
 def test_cache_dir_is_passed_to_the_model(stubs, tmp_path):
     TorchEmbedder(SPEC, cache_dir=str(tmp_path))
     assert StubModel.instances[0].init_kwargs == {"device": "cpu", "cache_folder": str(tmp_path)}
+
+
+def test_torch_revision_is_passed_to_the_model_and_exposed(stubs):
+    revision = "0123456789abcdef0123456789abcdef01234567"
+    embedder = TorchEmbedder(SPEC, revision=revision)
+    assert StubModel.instances[0].init_kwargs == {"device": "cpu", "revision": revision}
+    assert embedder.model_revision == revision
+
+
+def test_torch_without_a_revision_passes_no_revision_and_exposes_none(stubs):
+    embedder = TorchEmbedder(SPEC)
+    assert "revision" not in StubModel.instances[0].init_kwargs  # the Hub's default branch
+    assert embedder.model_revision is None
+
+
+@pytest.mark.parametrize("revision", ["", "   ", 123, b"abc"])
+def test_torch_refuses_a_revision_that_is_not_a_non_blank_string(stubs, revision):
+    with pytest.raises(ValueError, match="revision"):
+        TorchEmbedder(SPEC, revision=revision)
+    assert StubModel.instances == []  # refused before the model is loaded
 
 
 def test_cache_dir_accepts_a_path(stubs, tmp_path):
@@ -1647,6 +1668,51 @@ def test_factory_passes_the_onnx_threads_of_the_settings(fastembed_stub):
     assert "threads" not in fastembed_stub.instances[1].init_kwargs
 
 
+def test_factory_pins_the_torch_passages_to_the_revision_of_the_onnx_query_side(stubs):
+    pinned = embedding_mod.ONNX_MODELS[E5].revision
+    embedder = make_embedder(Settings(model_name=E5, model_dim=8))
+    assert StubModel.instances[0].init_kwargs == {"device": "cpu", "revision": pinned}
+    assert embedder.model_revision == pinned
+
+
+def test_factory_finds_the_pinned_revision_without_case(stubs):
+    pinned = embedding_mod.ONNX_MODELS[E5].revision
+    embedder = make_embedder(Settings(model_name=E5.upper(), model_dim=8))
+    assert embedder.model_revision == pinned
+
+
+def test_factory_gives_no_revision_for_a_model_outside_the_table(stubs):
+    embedder = make_embedder(Settings(model_name="stub/model", model_dim=8))
+    assert "revision" not in StubModel.instances[0].init_kwargs
+    assert embedder.model_revision is None
+
+
+def test_factory_gives_no_revision_when_the_onnx_files_come_from_another_repository(stubs, monkeypatch):
+    """A table entry with ``hf`` pins a commit of that other repository: not one of the model's."""
+    entry = dataclasses.replace(embedding_mod.ONNX_MODELS[E5], hf="someone/e5-onnx-export")
+    monkeypatch.setattr(embedding_mod, "ONNX_MODELS", {E5: entry})
+    embedder = make_embedder(Settings(model_name=E5, model_dim=8))
+    assert "revision" not in StubModel.instances[0].init_kwargs
+    assert embedder.model_revision is None
+
+
+def test_factory_revision_keyword_wins_over_the_pin(stubs):
+    embedder = make_embedder(Settings(model_name=E5, model_dim=8), revision="main")
+    assert StubModel.instances[0].init_kwargs["revision"] == "main"
+    assert embedder.model_revision == "main"
+
+
+def test_onnx_embedder_exposes_its_pinned_revision(fastembed_stub):
+    embedder = make_embedder(Settings(backend="onnx", model_name=E5, model_dim=8))
+    assert embedder.model_revision == embedding_mod.ONNX_MODELS[E5].revision
+    unpinned = make_embedder(Settings(backend="onnx", model_name="listed/model", model_dim=8))
+    assert unpinned.model_revision is None
+
+
+def test_fake_embedder_has_no_revision():
+    assert FakeEmbedder(SPEC).model_revision is None
+
+
 def test_factory_does_not_give_the_onnx_threads_to_the_torch_backend(stubs):
     embedder = make_embedder(Settings(backend="torch", model_name="stub/model", model_dim=8, onnx_threads=2))
     assert type(embedder) is TorchEmbedder
@@ -1687,7 +1753,9 @@ def test_real_model_gives_the_vectors_of_sentence_transformers_with_the_e5_prefi
         passages = embedder.encode_passage(texts)
         queries = [embedder.encode_query(text) for text in texts]
         device = embedder.device
-    options = {"device": device}
+        revision = embedder.model_revision
+    assert revision == embedding_mod.ONNX_MODELS[settings.model_name].revision
+    options = {"device": device, "revision": revision}
     if settings.model_cache is not None:
         options["cache_folder"] = settings.model_cache
     reference = sentence_transformers.SentenceTransformer(settings.model_name, **options)

@@ -169,7 +169,16 @@ class BaseEmbedder:
 
     A backend subclasses it and implements :meth:`_embed`; it overrides :meth:`release` when it
     holds something to free. It can be used as a context manager, which releases it on exit.
+
+    ``model_revision`` is the revision the model files were requested at: a commit of the Hugging
+    Face repository when the table pins one (or a caller passes one), a branch name if a caller
+    passes that, ``None`` when none was requested (the default branch, whatever commit it was).
+    Record it with the vectors, and refuse to record anything but a commit where it must
+    identify the files. It is defined on :class:`BaseEmbedder`, not on the :class:`Embedder`
+    protocol: read it with ``getattr(embedder, "model_revision", None)`` from other embedders.
     """
+
+    model_revision: str | None = None
 
     def __init__(self, spec: ModelSpec) -> None:
         self._spec = spec
@@ -276,6 +285,13 @@ class TorchEmbedder(BaseEmbedder):
     ``cache_dir``
         Directory where the model files are stored; ``None`` leaves the default of
         sentence-transformers.
+    ``revision``
+        Revision of the Hugging Face repository the model is loaded at (a commit, a branch or a
+        tag), given to ``SentenceTransformer(revision=...)``; a non-blank string, or ``None``
+        (the default) for the repository's default branch, whatever snapshot the Hub or the
+        cache holds. :func:`make_embedder` passes the commit of :data:`ONNX_MODELS` for a model
+        of the table, so that passages are embedded from the same files as the queries of the
+        onnx backend. ``model_revision`` is the revision used.
 
     The model is loaded by the constructor. Its dimension is compared with ``spec.dim``, and a
     difference raises a ``ValueError``. Inference is serialised by a lock, so one instance can
@@ -295,8 +311,14 @@ class TorchEmbedder(BaseEmbedder):
         *,
         device: str | None = None,
         cache_dir: str | os.PathLike[str] | None = None,
+        revision: str | None = None,
     ) -> None:
         super().__init__(spec)
+        if revision is not None and (not isinstance(revision, str) or not revision.strip()):
+            raise ValueError(
+                f"TorchEmbedder: revision must be None or a non-blank string (a commit, a branch "
+                f"or a tag of the Hugging Face repository), got {revision!r}"
+            )
         torch = _import_torch()
         try:
             from sentence_transformers import SentenceTransformer
@@ -313,8 +335,14 @@ class TorchEmbedder(BaseEmbedder):
             # checks it). The "cache_dir is deprecated" message of sentence-transformers 6 is
             # about an argument of its Transformer module, which the engine never builds.
             options["cache_folder"] = os.fspath(cache_dir)
+        if revision is not None:
+            # revision is an argument of SentenceTransformer from 6.0 to 6.3 alike.
+            options["revision"] = revision
+        self.model_revision = revision
         gc.collect()
-        logger.info("Loading embedding model %s on %s", spec.name, self.device)
+        logger.info(
+            "Loading embedding model %s (revision %s) on %s", spec.name, revision or "default", self.device
+        )
         self._model = SentenceTransformer(spec.name, **options)
         actual = self._model_dimension()
         if actual is not None and actual != spec.dim:
@@ -810,6 +838,7 @@ class OnnxEmbedder(BaseEmbedder):
         self._provider = provider
         self.model_path: Path | None = None
         self.model_sha256: str | None = None
+        self.model_revision = None
         self._lock = threading.Lock()
         self._model: Any = None
         # Providers are always named: left to itself, fastembed picks CUDA when onnxruntime has it.
@@ -824,6 +853,7 @@ class OnnxEmbedder(BaseEmbedder):
             model_dir = _pinned_model_dir(spec.name, known, cache)
             self.model_path = model_dir / known.model_file
             self.model_sha256 = _verify_pinned_files(spec.name, known, model_dir)
+            self.model_revision = known.revision
             registered = _register_pinned(TextEmbedding, spec.name, known)
             # specific_model_path: fastembed loads this directory and downloads nothing.
             options.update(cache_dir=cache, specific_model_path=os.fspath(model_dir))
@@ -956,12 +986,25 @@ def make_embedder(settings: Settings, **kwargs: Any) -> Embedder:
 
     The model comes from :meth:`ModelSpec.from_settings`, and ``settings.model_cache`` is the
     directory of the model files. ``kwargs`` go to the constructor of the backend and win over
-    the settings: ``device`` and ``cache_dir`` for the torch backend; ``cache_dir``, ``threads``
-    and ``batch_size`` for the onnx backend, whose ``threads`` default to ``settings.onnx_threads``.
+    the settings: ``device``, ``cache_dir`` and ``revision`` for the torch backend; ``cache_dir``,
+    ``threads`` and ``batch_size`` for the onnx backend, whose ``threads`` default to
+    ``settings.onnx_threads``.
+
+    The torch backend's ``revision`` defaults to the commit :data:`ONNX_MODELS` pins for the
+    model (the files the onnx backend embeds queries with, compared without case), and to
+    ``None`` for a model outside the table or whose entry takes its files from another
+    repository (``hf``). The embedder's ``model_revision`` says which.
     """
     spec = ModelSpec.from_settings(settings)
     if settings.backend == "torch":
         kwargs.setdefault("cache_dir", settings.model_cache)
+        if "revision" not in kwargs:
+            known = _pinned_model(spec.name)
+            # A pin of files kept in another repository (``hf``) is not a commit of this model's.
+            same_repository = known is not None and (
+                known.hf is None or known.hf.lower() == spec.name.lower()
+            )
+            kwargs["revision"] = known.revision if same_repository else None
         return TorchEmbedder(spec, **kwargs)
     if settings.backend == "onnx":
         kwargs.setdefault("cache_dir", settings.model_cache)

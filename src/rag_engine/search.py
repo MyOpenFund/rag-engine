@@ -1,4 +1,4 @@
-"""Search what was ingested: one dense cosine search, narrowed by filters on the payload.
+"""Search what was ingested: a dense cosine search (or a hybrid one), narrowed by filters on the payload.
 
 ``search`` embeds the query, asks Qdrant for the closest chunks that pass the filters and
 returns them as :class:`Hit` objects, best first. The filters are a :class:`SearchFilters`,
@@ -17,8 +17,8 @@ import datetime
 import math
 import re
 import unicodedata
-from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, fields, replace
 from typing import Any
 
 from qdrant_client import models
@@ -26,11 +26,13 @@ from qdrant_client import models
 from .config import DATE_FILTER_MODES, Settings
 from .embedding import Embedder
 from .errors import RagEngineError
-from .store import QdrantStore
+from .sparse import SparseEncoder
+from .store import CollectionLayout, QdrantStore
 
 __all__ = [
     "DATE_FILTER_MODES",
     "QUERY_NORMALIZATION",
+    "SEARCH_MODES",
     "Hit",
     "SearchError",
     "SearchFilters",
@@ -42,6 +44,9 @@ __all__ = [
 #: form the chunker stores, and therefore embeds, the text of the chunks in.
 QUERY_NORMALIZATION = "NFKD"
 
+#: The ``mode`` values of :func:`search`.
+SEARCH_MODES = ("dense", "hybrid")
+
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _ONE_DAY = datetime.timedelta(days=1)
 
@@ -51,6 +56,7 @@ _LIST_FIELDS = (
     ("doc_types", "doc_type"),
     ("languages", "language"),
     ("doc_ids", "doc_id"),
+    ("entity_values", "entity_value"),
 )
 
 
@@ -159,6 +165,11 @@ class SearchFilters:
         changes nothing.**
     ``corpus``
         The one accepted value of the payload field ``corpus``: a non-blank string.
+    ``entity_values``
+        Accepted values of the payload field ``entity_value``, the identifier of the entity a
+        document is about (a company's CIK in the company-filings collections, where
+        ``entity_scheme`` is ``cik``): a list of non-blank strings, compared exactly, like
+        ``doc_ids``.
 
     How they combine:
 
@@ -221,6 +232,7 @@ class SearchFilters:
     date_to: datetime.date | None = None
     corpus: str | None = None
     include_undated: bool = False
+    entity_values: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         for name, _key in _LIST_FIELDS:
@@ -384,7 +396,8 @@ class Hit:
     ``text``
         The text of the chunk, as stored.
     ``score``
-        Cosine similarity between the query and the chunk; higher is closer.
+        Cosine similarity between the query and the chunk; higher is closer. For a
+        ``mode="hybrid"`` search it is the fused Reciprocal Rank Fusion score instead.
     ``doc_id``, ``title``, ``date``, ``source_code``, ``doc_type``, ``language``, ``corpus``
         The payload values of the same name, as stored (``date`` is the publication date, a
         string). ``None`` for a key the payload does not have.
@@ -456,6 +469,20 @@ def _hit(point: Any) -> Hit:
     )
 
 
+def _rrf_fuse(rankings: Sequence[Sequence[int | str]], rrf_k: int) -> list[tuple[int | str, float]]:
+    """Reciprocal Rank Fusion: ``(id, score)`` best first, ``score = sum(1 / (rrf_k + rank))``.
+
+    One ranking per list, best first, ranks counted from 1. The one rule of both the local
+    index and the hybrid search of Qdrant. Ties keep the order of first appearance: the order of
+    the first list, then that of the next lists (``sorted`` is stable).
+    """
+    scores: dict[int | str, float] = {}
+    for ranking in rankings:
+        for rank, ident in enumerate(ranking, start=1):
+            scores[ident] = scores.get(ident, 0.0) + 1.0 / (rrf_k + rank)
+    return [(ident, scores[ident]) for ident in sorted(scores, key=lambda ident: -scores[ident])]
+
+
 def _limit(name: str, value: object) -> int:
     if type(value) is not int or value < 1:  # a bool is an int subclass, and is not a count
         raise SearchError(f"{name} must be an integer >= 1, got {value!r}")
@@ -475,11 +502,16 @@ def search(
     date_filter_mode: str | None = None,
     date_filter_refresh: float | None = None,
     date_filter_retry: float | None = None,
+    layout: CollectionLayout | None = None,
+    sparse: SparseEncoder | None = None,
+    mode: str = "dense",
+    candidates: int = 50,
+    rrf_k: int = 60,
 ) -> list[Hit]:
     """Return the chunks of ``collection`` closest to ``query``, best first.
 
     The query is embedded with ``embedder.encode_query`` (which adds the query prefix of the
-    model), and Qdrant is asked once for the ``limit`` chunks with the highest cosine
+    model), and, in dense mode, Qdrant is asked once for the ``limit`` chunks with the highest cosine
     similarity among those that pass ``filters``. There may be fewer, or none: a filter value
     that no chunk carries is not an error. Hits come in decreasing ``score``; several chunks
     of one document may be returned, nothing is grouped.
@@ -541,6 +573,22 @@ def search(
     - ``date_filter_retry``: in ``auto`` mode, the number of seconds the store waits before
       it tries again to read a collection it could not read: zero or a positive, finite
       number; ``None`` means the default, 30.
+
+    Hybrid search. ``layout`` is the :class:`rag_engine.store.CollectionLayout` of a collection
+    with named vectors (``None``: the single unnamed vector of the production collection, the
+    default). ``mode`` is ``"dense"`` (the default: one search, on ``layout.dense`` when there
+    is a layout) or ``"hybrid"``, which needs ``layout.sparse`` and a ``sparse`` encoder (else a
+    :class:`SearchError`): two requests with the same filter, a dense one (``using=layout.dense``)
+    and a BM25 one (``using=layout.sparse``, the vector of ``sparse.encode_query``), each for
+    ``candidates`` points (an integer >= 1, default 50), fused on the client by Reciprocal Rank
+    Fusion with ``rrf_k`` (an integer >= 1, default 60), and cut to ``limit``: the very rule of
+    :func:`rag_engine.local.hybrid_search`, so both fuse by the same rule (the lexical candidate
+    lists may differ: SQLite FTS5 bm25 for the local index, the sparse encoder's BM25 for
+    Qdrant). A query with no BM25 term (an empty sparse vector) sends no BM25 request: the dense
+    order is returned.
+    **In hybrid mode ``Hit.score`` is the fused RRF score** (``sum(1 / (rrf_k + rank))``, at most
+    ``2 / (rrf_k + 1)``), not a cosine similarity; ``candidates`` below ``limit`` limits the
+    number of hits. Both requests use the date bounds as above.
 
     Date bounds. ``first`` and ``last`` are ``date_from`` and ``date_to`` at 00:00 UTC;
     with one bound only, the conditions on the other are left out.
@@ -607,9 +655,11 @@ def search(
         raise SearchError(f"filters must be a SearchFilters or None, got {type(filters).__name__}")
     if not isinstance(normalize_query, bool):
         raise SearchError(f"normalize_query must be True or False, got {normalize_query!r}")
-    mode = Settings.date_filter_mode if date_filter_mode is None else date_filter_mode
-    if not isinstance(mode, str) or mode not in DATE_FILTER_MODES:
-        raise SearchError(f"date_filter_mode must be one of {', '.join(DATE_FILTER_MODES)}, got {mode!r}")
+    date_mode = Settings.date_filter_mode if date_filter_mode is None else date_filter_mode
+    if not isinstance(date_mode, str) or date_mode not in DATE_FILTER_MODES:
+        raise SearchError(
+            f"date_filter_mode must be one of {', '.join(DATE_FILTER_MODES)}, got {date_mode!r}"
+        )
     refresh = Settings.date_filter_refresh
     if date_filter_refresh is not None:
         refresh = _seconds("date_filter_refresh", date_filter_refresh)
@@ -621,6 +671,16 @@ def search(
     if wanted > maximum:
         raise SearchError(f"limit {wanted} is above the maximum of {maximum}: ask for at most {maximum} hits")
 
+    if mode not in SEARCH_MODES:
+        raise SearchError(f"mode must be one of {', '.join(SEARCH_MODES)}, got {mode!r}")
+    candidates = _limit("candidates", candidates)
+    rrf_k = _limit("rrf_k", rrf_k)
+    hybrid = mode == "hybrid"
+    if hybrid and (layout is None or layout.sparse is None):
+        raise SearchError("mode='hybrid' needs a layout with a sparse vector")
+    if hybrid and sparse is None:
+        raise SearchError("mode='hybrid' needs a sparse encoder")
+
     text = unicodedata.normalize(QUERY_NORMALIZATION, query) if normalize_query else query
     if not is_searchable(text):
         # The spacing form of a diacritic is a symbol; its normalised form is a space and a mark.
@@ -629,14 +689,43 @@ def search(
             "isolated accents or other marks, which become a space and a combining mark, "
             f"got {query!a}"
         )
+    # The BM25 query is encoded first: an encoder that fails does so before any request.
+    sparse_vector = sparse.encode_query(text) if hybrid and sparse is not None else None
     # Asked before the query is embedded, and only for a search that has a date bound.
     bounded = filters is not None and (filters.date_from is not None or filters.date_to is not None)
-    intervals = bounded and _uses_intervals(store, collection, mode, refresh, retry)
+    intervals = bounded and _uses_intervals(store, collection, date_mode, refresh, retry)
     vector = embedder.encode_query(text)
-    points = store.query(
-        collection,
-        vector.tolist() if hasattr(vector, "tolist") else list(vector),
-        query_filter=_qdrant_filter(filters, intervals=intervals),
-        limit=wanted,
+    dense_vector = vector.tolist() if hasattr(vector, "tolist") else list(vector)
+    query_filter = _qdrant_filter(filters, intervals=intervals)
+    if not hybrid:
+        points = store.query(
+            collection,
+            dense_vector,
+            query_filter=query_filter,
+            limit=wanted,
+            using=None if layout is None else layout.dense,
+        )
+        return [_hit(point) for point in points]
+    assert layout is not None and layout.sparse is not None and sparse is not None
+    dense_hits = [
+        _hit(point)
+        for point in store.query(
+            collection, dense_vector, query_filter=query_filter, limit=candidates, using=layout.dense
+        )
+    ]
+    assert sparse_vector is not None
+    sparse_hits = (
+        [
+            _hit(point)
+            for point in store.query(
+                collection, sparse_vector, query_filter=query_filter, limit=candidates, using=layout.sparse
+            )
+        ]
+        if len(sparse_vector.indices) > 0
+        else []
     )
-    return [_hit(point) for point in points]
+    by_id: dict[int | str, Hit] = {}
+    for hit in [*sparse_hits, *dense_hits]:
+        by_id[hit.point_id] = hit  # the dense hit, when both have the chunk
+    ranked = _rrf_fuse([[h.point_id for h in dense_hits], [h.point_id for h in sparse_hits]], rrf_k)
+    return [replace(by_id[ident], score=score) for ident, score in ranked[:wanted]]

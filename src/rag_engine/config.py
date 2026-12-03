@@ -22,7 +22,12 @@ BACKENDS = ("torch", "onnx")
 DATE_FILTER_MODES = ("auto", "interval", "legacy")
 NO_PREFIX = "none"
 
+#: Revision of ``Qdrant/bm25`` the engine pins (``Settings.sparse_model_revision``); the SHA-256 of its
+#: files are in ``rag_engine.sparse.SPARSE_MODELS``, and a test keeps the two in step.
+_SPARSE_MODEL_REVISION = "22b8d2af71a76161e18dd432d2cee0eefa66e412"
+
 _ECHO_LIMIT = 80
+_HEX = frozenset("0123456789abcdef")
 
 _TRUE = frozenset({"1", "true", "yes", "on"})
 _FALSE = frozenset({"", "0", "false", "no", "off"})
@@ -218,6 +223,30 @@ class Settings:
         runtime does not see the CPU limit of a container: there, set this to the limit (2 for
         ``--cpus=2``), or inference is slowed down by more threads than CPUs. The ``torch``
         backend does not read it.
+    ``sparse_model`` — ``RAG_ENGINE_SPARSE_MODEL``, default ``"Qdrant/bm25"``
+        Name of the sparse (BM25) model that fills the ``bm25`` vector of a hybrid collection
+        (:class:`rag_engine.sparse.FastembedBm25`). Only a model of ``rag_engine.sparse.SPARSE_MODELS``
+        can be loaded: its files are pinned and hash-verified. Not empty.
+    ``sparse_model_revision`` — ``RAG_ENGINE_SPARSE_MODEL_REVISION``, default the pinned revision
+        Commit of the Hugging Face repository of ``sparse_model`` the files are taken from: 40
+        lower-case hexadecimal digits. It must be the revision of the entry of
+        ``rag_engine.sparse.SPARSE_MODELS``: the encoder refuses another one, since the table
+        holds the hashes of that revision only. The files are fetched into ``model_cache``.
+    ``sparse_language`` — ``RAG_ENGINE_SPARSE_LANGUAGE``, default ``"english"``
+        Language of the stopwords and of the stemmer of the BM25 encoder, lower-cased in the
+        environment. **The BM25 parameters below belong to the collection, not to a call:** passages
+        and queries must be encoded with the same values, or the indices (language, token length) or
+        the weights (``k``, ``b``, ``avg_len``) no longer match. They are read from here by
+        ``FastembedBm25.from_settings``, and ``FastembedBm25.parameters`` lists them for recording.
+    ``sparse_k`` — ``RAG_ENGINE_SPARSE_K``, default ``1.2``
+        Saturation of the term frequency of BM25, a finite number above 0.
+    ``sparse_b`` — ``RAG_ENGINE_SPARSE_B``, default ``0.75``
+        Weight of the length of the passage, from 0 to 1.
+    ``sparse_avg_len`` — ``RAG_ENGINE_SPARSE_AVG_LEN``, default ``256.0``
+        Average length of a passage, in **stemmed non-stopword words** (not model tokens), above 0.
+        Check the mean of the corpus before changing it.
+    ``sparse_token_max_length`` — ``RAG_ENGINE_SPARSE_TOKEN_MAX_LENGTH``, default ``40``
+        Words longer than this many characters are dropped, at least 1.
     ``parity_min`` — ``RAG_ENGINE_PARITY_MIN``, default ``0.999``
         Smallest cosine accepted between the vectors the ``torch`` and ``onnx`` backends give
         for the same text, above 0 and at most 1. The engine itself never reads it: it is the
@@ -300,6 +329,13 @@ class Settings:
     date_filter_mode: str = "auto"
     date_filter_refresh: float = 300.0
     date_filter_retry: float = 30.0
+    sparse_model: str = "Qdrant/bm25"
+    sparse_model_revision: str = _SPARSE_MODEL_REVISION
+    sparse_language: str = "english"
+    sparse_k: float = 1.2
+    sparse_b: float = 0.75
+    sparse_avg_len: float = 256.0
+    sparse_token_max_length: int = 40
 
     def __post_init__(self) -> None:
         self._check_types()
@@ -315,11 +351,37 @@ class Settings:
                 raise ConfigError(f"{name}={_show(value)} must be at least 1")
         if self.onnx_threads is not None and self.onnx_threads < 1:
             raise ConfigError(f"RAG_ENGINE_ONNX_THREADS={_show(self.onnx_threads)} must be at least 1")
-        for name, value in (("QDRANT_HOST", self.qdrant_host), ("RAG_ENGINE_MODEL", self.model_name)):
+        for name, value in (
+            ("QDRANT_HOST", self.qdrant_host),
+            ("RAG_ENGINE_MODEL", self.model_name),
+            ("RAG_ENGINE_SPARSE_MODEL", self.sparse_model),
+        ):
             if not value.strip():
                 raise ConfigError(f"{name}={_show(value)} must not be empty")
         if self.backend not in BACKENDS:
             raise ConfigError(f"RAG_ENGINE_BACKEND={_show(self.backend)} is not one of {', '.join(BACKENDS)}")
+        if len(self.sparse_model_revision) != 40 or set(self.sparse_model_revision) - _HEX:
+            raise ConfigError(
+                f"RAG_ENGINE_SPARSE_MODEL_REVISION={_show(self.sparse_model_revision)} is not a commit "
+                "(40 lower-case hexadecimal digits)"
+            )
+        if not self.sparse_language.strip():
+            raise ConfigError(f"RAG_ENGINE_SPARSE_LANGUAGE={_show(self.sparse_language)} must not be empty")
+        for name, value, ok in (
+            ("RAG_ENGINE_SPARSE_K", self.sparse_k, lambda v: v > 0),
+            ("RAG_ENGINE_SPARSE_B", self.sparse_b, lambda v: 0 <= v <= 1),
+            ("RAG_ENGINE_SPARSE_AVG_LEN", self.sparse_avg_len, lambda v: v > 0),
+        ):
+            try:
+                usable = math.isfinite(value) and ok(value)
+            except OverflowError:
+                usable = False
+            if not usable:
+                raise ConfigError(f"{name}={_show(value)} is out of range (see Settings)")
+        if self.sparse_token_max_length < 1:
+            raise ConfigError(
+                f"RAG_ENGINE_SPARSE_TOKEN_MAX_LENGTH={_show(self.sparse_token_max_length)} must be at least 1"
+            )
         if not valid_ocr_languages(self.ocr_languages):
             raise ConfigError(
                 f"RAG_ENGINE_OCR_LANGUAGES={_show(self.ocr_languages)} is not a list of Tesseract "
@@ -366,6 +428,9 @@ class Settings:
             ("RAG_ENGINE_BACKEND", self.backend),
             ("RAG_ENGINE_OCR_LANGUAGES", self.ocr_languages),
             ("RAG_ENGINE_DATE_FILTER_MODE", self.date_filter_mode),
+            ("RAG_ENGINE_SPARSE_MODEL", self.sparse_model),
+            ("RAG_ENGINE_SPARSE_MODEL_REVISION", self.sparse_model_revision),
+            ("RAG_ENGINE_SPARSE_LANGUAGE", self.sparse_language),
         ):
             if not isinstance(value, str):
                 raise ConfigError(f"{name}={_show(value)} must be a string, not {type(value).__name__}")
@@ -387,6 +452,20 @@ class Settings:
             raise ConfigError(
                 f"QDRANT_HTTPS={_show(self.qdrant_https)} must be a boolean (True or False), "
                 f"not {type(self.qdrant_https).__name__}"
+            )
+        for name, value in (
+            ("RAG_ENGINE_SPARSE_K", self.sparse_k),
+            ("RAG_ENGINE_SPARSE_B", self.sparse_b),
+            ("RAG_ENGINE_SPARSE_AVG_LEN", self.sparse_avg_len),
+        ):
+            if type(value) not in (int, float):  # a bool is not a number here
+                raise ConfigError(
+                    f"{name}={_show(value)} must be a number (an int or a float), not {type(value).__name__}"
+                )
+        if type(self.sparse_token_max_length) is not int:
+            raise ConfigError(
+                f"RAG_ENGINE_SPARSE_TOKEN_MAX_LENGTH={_show(self.sparse_token_max_length)} must be an "
+                f"integer, not {type(self.sparse_token_max_length).__name__}"
             )
         if type(self.parity_min) is not float:
             raise ConfigError(
@@ -464,4 +543,13 @@ class Settings:
             date_filter_mode=_date_filter_mode(env, "RAG_ENGINE_DATE_FILTER_MODE", cls.date_filter_mode),
             date_filter_refresh=_float(env, "RAG_ENGINE_DATE_FILTER_REFRESH", cls.date_filter_refresh),
             date_filter_retry=_float(env, "RAG_ENGINE_DATE_FILTER_RETRY", cls.date_filter_retry),
+            sparse_model=_text(env, "RAG_ENGINE_SPARSE_MODEL") or cls.sparse_model,
+            sparse_model_revision=_text(env, "RAG_ENGINE_SPARSE_MODEL_REVISION") or cls.sparse_model_revision,
+            sparse_language=(_text(env, "RAG_ENGINE_SPARSE_LANGUAGE") or cls.sparse_language).lower(),
+            sparse_k=_float(env, "RAG_ENGINE_SPARSE_K", cls.sparse_k),
+            sparse_b=_float(env, "RAG_ENGINE_SPARSE_B", cls.sparse_b),
+            sparse_avg_len=_float(env, "RAG_ENGINE_SPARSE_AVG_LEN", cls.sparse_avg_len),
+            sparse_token_max_length=_int(
+                env, "RAG_ENGINE_SPARSE_TOKEN_MAX_LENGTH", cls.sparse_token_max_length
+            ),
         )
