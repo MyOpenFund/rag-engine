@@ -385,3 +385,61 @@ def test_a_filing_without_any_chunk_calls_no_encoder_and_has_a_2d_dense():
     assert result.ids == [] and result.sparse == [] and result.payloads == []
     assert result.dense.shape == (0, SPEC.dim) and result.dense.dtype == np.float32
     assert result.coverage["empty_sections"] == ["Other"]
+
+
+# ---------------------------------------------------------------------------
+# Per-section source document: source_url is the source document of the section
+# ---------------------------------------------------------------------------
+PRIMARY = "https://www.sec.gov/Archives/edgar/data/1/000000000125000001/contoso-10k_2025.htm"
+INDEX = "https://www.sec.gov/Archives/edgar/data/1/000000000125000001/0000000001-25-000001-index.htm"
+EXHIBIT = "https://www.sec.gov/Archives/edgar/data/1/000000000125000001/ex31.htm"
+LINKED = {**METADATA, "document_url": PRIMARY, "source_url": INDEX, "language": "en"}
+
+
+def _with_url(sections, name, url):
+    return [replace(section, url=url) if section.name == name else section for section in sections]
+
+
+def test_section_url_defaults_to_none_and_positional_construction_still_works():
+    section = Section("Item 1", "item", 0, 10)
+    assert section.url is None
+    assert Section("EX-31", "exhibit", 0, 10, EXHIBIT).url == EXHIBIT
+
+
+def test_an_exhibit_with_its_own_url_carries_it_as_source_url():
+    result = _run(sections=_with_url(SECTIONS, "EX-31", EXHIBIT), metadata=LINKED)
+    by_section = {payload["section"]: payload for payload in result.payloads}
+    assert by_section["EX-31"]["source_url"] == EXHIBIT
+    for name in ("front", "Item 1", "Item 7"):
+        assert by_section[name]["source_url"] == INDEX  # the row's url
+    # document_url stays the filing's primary document on every point
+    assert {payload["document_url"] for payload in result.payloads} == {PRIMARY}
+
+
+def test_the_section_url_keeps_the_position_of_the_metadata_key():
+    result = _run(sections=_with_url(SECTIONS, "EX-31", EXHIBIT), metadata=LINKED)
+    plain = _run(metadata=LINKED)
+    assert list(result.payloads[3]) == list(plain.payloads[3])
+
+
+def test_without_section_urls_the_payloads_are_unchanged():
+    explicit_none = [replace(section, url=None) for section in SECTIONS]
+    assert _run(sections=explicit_none, metadata=LINKED).payloads == _run(metadata=LINKED).payloads
+
+
+def test_a_section_url_is_written_when_the_metadata_has_no_source_url():
+    result = _run(sections=_with_url(SECTIONS, "EX-31", EXHIBIT))
+    assert result.payloads[3]["source_url"] == EXHIBIT
+    assert all("source_url" not in payload for payload in result.payloads[:3])
+
+
+@pytest.mark.parametrize("url", ["", "   ", 7, b"https://x"])
+def test_a_section_url_must_be_a_non_blank_string(url):
+    with pytest.raises(ValueError, match="url") as raised:
+        _run(sections=_with_url(SECTIONS, "EX-31", url), metadata=LINKED)
+    assert DOC_ID in str(raised.value) and "EX-31" in str(raised.value)
+
+
+def test_a_skipped_section_url_is_still_checked():
+    with pytest.raises(ValueError, match="url"):
+        _run(sections=_with_url(SECTIONS, "EX-31", ""), skip_section=lambda s: s.kind == "exhibit")

@@ -51,12 +51,18 @@ class Section:
     ``name`` is the section's name (``"Item 7"``, ``"EX-31"``); ``kind`` is ``"item"``,
     ``"exhibit"`` or ``"other"``; ``start`` and ``end`` are Python code-point offsets into the
     Markdown, ``end`` excluded.
+
+    ``url`` (optional, last so that positional construction is unchanged) is the address of the
+    section's own source document, for example an exhibit filed as a document of its own:
+    :func:`section_points` writes it as the ``source_url`` of the section's points. ``None``
+    (the default) leaves the ``source_url`` of the filing's metadata, if any.
     """
 
     name: str
     kind: str
     start: int
     end: int
+    url: str | None = None
 
 
 @dataclass
@@ -102,6 +108,11 @@ def _check_tiling(markdown: str, sections: Sequence[Section], doc_id: str) -> li
             raise ValueError(
                 f"section {section.name!r} has kind {section.kind!r}, not one of "
                 f"{', '.join(SECTION_KINDS)} (document {doc_id!r})"
+            )
+        if section.url is not None and (not isinstance(section.url, str) or not section.url.strip()):
+            raise ValueError(
+                f"section {section.name!r} has url {section.url!r}: None or a non-blank string "
+                f"(document {doc_id!r})"
             )
     # By (start, end): a zero-length section sharing its offset with the next one comes first,
     # whatever the order given.
@@ -170,8 +181,12 @@ def section_points(
       ``point_id(doc_id, 0, n)`` (a Markdown filing has no pages).
     - The payload is ``build_payload(doc_id, metadata, filename=filename, chunk_number=n,
       ingestion_date=..., text=chunk.text, page=None, context=chunk.context)`` plus ``section``
-      and ``section_kind``. ``metadata`` may not set a reserved key (``section``, ``section_kind``
-      and ``context`` included): ``ValueError`` naming it, before anything is chunked.
+      and ``section_kind``. A section with a ``url`` gives its points that ``source_url`` (the
+      source document of the section), in the place of the metadata's own, which the
+      other sections keep; ``document_url`` (the filing's primary document) is never changed. A
+      ``url`` is checked with the tiling (None or a non-blank string), skipped sections included.
+      ``metadata`` may not set a reserved key (``section``, ``section_kind`` and ``context``
+      included): ``ValueError`` naming it, before anything is chunked.
     - The dense vectors (``embedder.encode_passage``) and the sparse ones
       (``sparse.encode_passages``) are both computed from ``chunk.embedded_text``, the context
       and the text, so a heading is searchable by both. ``sparse=None`` gives an empty
@@ -255,6 +270,9 @@ def section_points(
             page=None,
             context=chunk.context,
         )
+        if section.url is not None:
+            # In the place of the metadata's source_url, if it has one: the key order is kept.
+            payload["source_url"] = section.url
         payload["section"] = section.name
         payload["section_kind"] = section.kind
         payloads.append(payload)
