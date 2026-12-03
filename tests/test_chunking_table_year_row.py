@@ -683,10 +683,74 @@ YEARS_ROWS = {
 }
 
 
-def _is_years_row(row: str) -> bool:
+def _is_years_row(row: str, options: ChunkingOptions | None = None) -> bool:
     from rag_engine.chunking import _is_years_row as is_years_row
 
-    return is_years_row(row)
+    return is_years_row(row, options or ChunkingOptions.v2())
+
+
+def test_the_label_bounds_are_v2_fields():
+    assert ChunkingOptions().year_row_label_max_words is None
+    assert ChunkingOptions().year_row_label_max_chars is None
+    assert ChunkingOptions.v2().year_row_label_max_words == 6
+    assert ChunkingOptions.v2().year_row_label_max_chars == 48
+    for name in ("year_row_label_max_words", "year_row_label_max_chars"):
+        assert name in (ChunkingOptions.__doc__ or "")
+        assert name in (ChunkingOptions.v2.__doc__ or "")
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"year_row_label_max_words": 6}, 'version "v1"'),
+        ({"year_row_label_max_chars": 48}, 'version "v1"'),
+        (
+            {"year_row_label_max_words": 0, "max_chunk_token_count": 100, "version": "v2"},
+            "year_row_label_max_words must be an integer of at least 1",
+        ),
+        (
+            {"year_row_label_max_chars": True, "max_chunk_token_count": 100, "version": "v2"},
+            "year_row_label_max_chars must be an integer of at least 1",
+        ),
+        (
+            {"year_row_label_max_chars": 4.5, "max_chunk_token_count": 100, "version": "v2"},
+            "year_row_label_max_chars must be an integer of at least 1",
+        ),
+    ],
+    ids=["words-labelled-v1", "chars-labelled-v1", "words-zero", "chars-bool", "chars-float"],
+)
+def test_the_label_bounds_are_validated(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        ChunkingOptions(**kwargs)
+
+
+def test_the_label_bounds_change_the_verdict():
+    row = YEARS_ROWS["unit-and-dates"]  # (In millions): 2 words, 13 characters
+    v2 = ChunkingOptions.v2()
+    assert _is_years_row(row, v2)
+    assert not _is_years_row(row, dataclasses.replace(v2, year_row_label_max_words=1))
+    assert not _is_years_row(row, dataclasses.replace(v2, year_row_label_max_chars=12))
+    assert _is_years_row(row, dataclasses.replace(v2, year_row_label_max_chars=13))
+    long_label = "| Fiscal 2025 |  | Quoted prices in active markets for identical assets |  |"
+    assert not _is_years_row(long_label, v2)
+    assert _is_years_row(
+        long_label, dataclasses.replace(v2, year_row_label_max_words=8, year_row_label_max_chars=60)
+    )
+    # None: no bound of its own.
+    unbounded = dataclasses.replace(v2, year_row_label_max_words=None, year_row_label_max_chars=None)
+    assert _is_years_row(long_label, unbounded)
+
+
+def test_the_label_bounds_reach_the_cut():
+    # A years row whose label is 3 words: repeated alone with v2, nothing with a 2-word bound.
+    row = "| Year over year |  | 2025 |  |  | 2024 |  |  | 2023 |  |"
+    wide_label = "| " + " ".join(f"word{i}" for i in range(130)) + " |  |  |  |  |  |  |  |  |  |"
+    text = _document(BLANK_HEADER, [wide_label, row])
+    for piece in _table_chunks(_chunks(text))[1:]:
+        assert piece.text.splitlines()[2] == row
+    tight = dataclasses.replace(ChunkingOptions.v2(), year_row_label_max_words=2)
+    off = dataclasses.replace(ChunkingOptions.v2(), repeat_year_row_alone=False)
+    assert _table_chunks(_chunks(text, tight)) == _table_chunks(_chunks(text, off))
 
 
 @pytest.mark.parametrize("row", DATA_ROWS_WITH_A_YEAR.values(), ids=DATA_ROWS_WITH_A_YEAR.keys())

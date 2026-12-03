@@ -199,6 +199,10 @@ class ChunkingOptions:
       A head of one row (a years row first, or no years row in the scan) has nothing to fall
       back on.
       Unused without ``repeat_first_row_when_blank_header`` (one switch turns repetition off).
+    - ``year_row_label_max_words``, ``year_row_label_max_chars``: the longest label cell a pure
+      years row may hold for ``repeat_year_row_alone``, in words and in characters (a column name
+      such as ``Thereafter`` or ``(In millions)``, not a sentence); a longer cell makes the row a
+      data row. ``None``: no bound of its own. Unused without ``repeat_year_row_alone``.
     - ``version``: a label of the profile, ``"v1"`` or ``"v2"``, for a collection to record
       what it was ingested with. It changes nothing in the cut, and ``"v1"`` is refused when
       any of the fields above is set, so it cannot claim a v1 cut that is not; ``"v2"`` names
@@ -219,6 +223,8 @@ class ChunkingOptions:
     repeat_head_max_rows: int | None = None
     repeat_head_max_tokens: int | None = None
     repeat_year_row_alone: bool = False
+    year_row_label_max_words: int | None = None
+    year_row_label_max_chars: int | None = None
     version: str = "v1"
 
     @classmethod
@@ -240,7 +246,11 @@ class ChunkingOptions:
         - ``repeat_head_max_tokens=120``: as ``context_max_tokens``, a quarter of the cap.
         - ``repeat_year_row_alone=True``: a head over that bound (a wide label row over a wide
           years row, as in AMZN's commitments table) still repeats its years row when that row
-          fits the bound alone.
+          fits the bound alone, if it is a pure years row (no amount, link or long text).
+        - ``year_row_label_max_words=6``, ``year_row_label_max_chars=48``: the longest label of a
+          pure years row: they hold MSFT's ``(In millions, issuance by calendar year)`` (6 words,
+          40 characters) and refuse a sentence such as a fair-value table's ``Quoted Prices in
+          Active Markets for Identical Assets``.
 
         A collection ingested with v1 needs a clean re-ingestion to move to v2.
         """
@@ -254,6 +264,8 @@ class ChunkingOptions:
             repeat_head_max_rows=3,
             repeat_head_max_tokens=120,
             repeat_year_row_alone=True,
+            year_row_label_max_words=6,
+            year_row_label_max_chars=48,
             version="v2",
         )
 
@@ -283,6 +295,8 @@ class ChunkingOptions:
             ("context_max_tokens", 1, True),
             ("repeat_head_max_rows", 1, True),
             ("repeat_head_max_tokens", 1, True),
+            ("year_row_label_max_words", 1, True),
+            ("year_row_label_max_chars", 1, True),
         ):
             value = getattr(self, name)
             if value is None and nullable:
@@ -338,6 +352,8 @@ class ChunkingOptions:
             or self.repeat_head_max_rows is not None
             or self.repeat_head_max_tokens is not None
             or self.repeat_year_row_alone
+            or self.year_row_label_max_words is not None
+            or self.year_row_label_max_chars is not None
         ):
             raise ValueError(
                 'version "v1" is the profile without any v2 field: set version="v2" (or use v2())'
@@ -960,7 +976,8 @@ _PERIOD_ANCHOR = re.compile(
     re.IGNORECASE,
 )
 #: The other words a period cell may hold (``Fiscal Year``, ``Three Months Ended``, ``As of``,
-#: ``2024 vs. 2023 % Change``).
+#: ``2024 vs. 2023 % Change``). A vocabulary, not a threshold: a module constant, not an option
+#: (the thresholds of the rule, the label bounds, are ``ChunkingOptions`` fields).
 _PERIOD_WORDS = frozenset(
     [
         "fiscal",
@@ -1004,10 +1021,6 @@ _PERIOD_WORDS = frozenset(
 _DAY = re.compile(r"(?:[1-9]|[12]\d|3[01])")
 #: A label cell: words without digits (``Total``, ``Thereafter``, ``(In millions)``).
 _LABEL_CELL = re.compile(r"[(]?[A-Za-z][A-Za-z &'’.,/()-]*")
-#: The longest label cell a years row may hold, in words and characters: column names such as
-#: ``Thereafter`` or ``(In millions, issuance by calendar year)``, not a sentence.
-_LABEL_MAX_WORDS = 6
-_LABEL_MAX_CHARS = 48
 
 
 def _is_period_cell(cell: str) -> bool:
@@ -1034,13 +1047,14 @@ def _is_period_cell(cell: str) -> bool:
     return True
 
 
-def _is_years_row(line: str) -> bool:
+def _is_years_row(line: str, options: ChunkingOptions) -> bool:
     """Whether the table row ``line`` is a pure years row, the one row ``repeat_year_row_alone`` repeats.
 
     Every non-empty cell is a period (:func:`_is_period_cell`: ``2025``, ``FY2024``, ``Fiscal
     2023``, ``June 30, 2025``, ``December 31,``, ``Q4 2024``, ``2023-2024``, ``2024 vs. 2023 %
-    Change``) or a short label: letters only, no digit, at most ``_LABEL_MAX_WORDS`` words and
-    ``_LABEL_MAX_CHARS`` characters (``Total``, ``Thereafter``, ``(In millions)``); and one cell
+    Change``) or a short label: letters only, no digit, at most ``options.year_row_label_max_words``
+    words and ``options.year_row_label_max_chars`` characters (``Total``, ``Thereafter``,
+    ``(In millions)``; ``None``: no bound); and one cell
     holds a year (``19xx``/``20xx`` or ``FY``). An amount (``19,921``, ``0.62``, a lone number),
     ``$``, a lone ``%``, a split parenthesis, a dash, a link or a long text makes the row a data
     row: an equity balance, an exhibit, a repurchase or a dividend row with a date is not repeated.
@@ -1056,10 +1070,11 @@ def _is_years_row(line: str) -> bool:
                 _YEAR_TOKEN.fullmatch(t) for t in re.findall(r"[A-Za-z]+'?\d*|\d+", cell)
             )
             continue
+        max_words, max_chars = options.year_row_label_max_words, options.year_row_label_max_chars
         if (
             _LABEL_CELL.fullmatch(cell)
-            and len(cell.split()) <= _LABEL_MAX_WORDS
-            and len(cell) <= _LABEL_MAX_CHARS
+            and (max_words is None or len(cell.split()) <= max_words)
+            and (max_chars is None or len(cell) <= max_chars)
         ):
             continue
         return False
@@ -1089,7 +1104,7 @@ def _head_rows(header: list[str], rows: list[str], options: ChunkingOptions, cou
         return head
     if options.repeat_year_row_alone and through is not None and through > 1:
         years = head[-1]
-        if _is_years_row(rows[years]) and count(rows[years]) <= bound:
+        if _is_years_row(rows[years], options) and count(rows[years]) <= bound:
             return [years]
     return []
 
