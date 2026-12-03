@@ -24,6 +24,17 @@ same words elsewhere (a table of contents line and the table row that repeats it
 compared after the same folding: Unicode NFKD (the chunker stores its text in NFKD), combining
 marks removed, case folded, then words and numbers one space apart, so Markdown markup, spacing
 and accents do not count.
+
+Limits (the check can pass a lost line):
+
+- **Extra copies in the chunks mask a lost short line.** Copies the text has once but the chunks
+  hold twice count toward a lost line of the same words: the overlap of two windows, a context
+  run that comes back (``Note 12``, another heading, ``Note 12`` again), a head row repeated over
+  a cut table (``| 1 | 2 | 3 |`` twice hides a lost ``| 1 | 2 |``). Short digit lines (page
+  numbers, small numeric rows) are the likeliest to be hidden this way.
+- **A lost line made of labels of consecutive chunks** (a heading then its sub-heading, the
+  common layout) can be stitched by windows from those labels. It is caught when the lost line
+  also raises the count of one of the labels, which a repeat of that label in a later run hides.
 """
 
 from __future__ import annotations

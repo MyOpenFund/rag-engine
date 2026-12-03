@@ -30,7 +30,10 @@ and `search` without `mode` behave as in 0.2.1.
   max_missing_lines=0, check_digit_lines=True)`): the lines with a letter or a digit that no chunk
   (text or context) holds, counted by occurrence; a line the chunker cut into windows is held when
   consecutive chunks cover it in order. A filing whose section loses more lines than that is refused
-  before anything is embedded. `check_digit_lines=False` checks lines with a letter only.
+  before anything is embedded. `check_digit_lines=False` checks lines with a letter only. Limits: extra
+  copies in the chunks (window overlap, a context run that comes back, repeated head rows) can hide a
+  lost short line, more likely with digit lines; a lost line made of labels of consecutive chunks (a
+  heading then its sub-heading) can be stitched by the windows rule.
 - **Hybrid collection layout** (`rag_engine.store`: `CollectionLayout`, `SINGLE`, `COMPANY_INDEXES`):
   a named dense vector and a `bm25` sparse vector with the IDF modifier, int8 scalar quantisation kept
   in RAM, vectors, payload and sparse index on disk. `ensure_collection` and `check_collection` take
