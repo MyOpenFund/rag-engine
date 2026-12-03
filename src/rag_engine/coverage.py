@@ -35,6 +35,13 @@ Limits (the check can pass a lost line):
 - **A lost line made of labels of consecutive chunks** (a heading then its sub-heading, the
   common layout) can be stitched by windows from those labels. It is caught when the lost line
   also raises the count of one of the labels, which a repeat of that label in a later run hides.
+
+Known false refusal (the check refuses although nothing is lost; it fails closed):
+
+- **A paragraph repeated as the start of a longer, windowed line**, or a whole line that is a
+  prefix of a windowed line and longer than its first window: the short line is counted twice in
+  the text (alone and inside the long one), and a window boundary splits its second copy, so the
+  chunks hold it once. Not seen on the 25 pilot 10-Ks.
 """
 
 from __future__ import annotations
