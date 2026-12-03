@@ -2,7 +2,49 @@
 
 All notable changes to rag-engine are recorded here. Versions follow [semantic versioning](https://semver.org).
 
-## 0.3.0 — unreleased
+## 0.3.1 — 2026-12-03
+
+### Changed
+
+- **A split table whose head is over its token bound repeats its years row alone (v2)**
+  (`ChunkingOptions.repeat_year_row_alone`, `True` in `v2()`, `False` and refused under the `"v1"`
+  label): when the head rows of a blank-header table (a label row such as `Year Ended December 31,`,
+  then the years row) take more than `repeat_head_max_tokens`, the pieces now repeat the years row
+  alone if it fits the bound by itself, where 0.3.0 repeated nothing. Real case: AMZN FY2025's
+  commitments table, head 93 + 101 e5 tokens over 120, whose `Leases not yet commenced` row lost
+  its years (eval question `amzn-fy25-leases-not-commenced`, now held by one chunk). A head whose
+  years row alone is over the bound, or with no years row in the `repeat_head_max_rows` scan,
+  repeats nothing, as before. **Only a pure years row is repeated alone**: every non-empty cell a
+  period (`2025`, `FY2024`, `Fiscal 2023`, `June 30, 2025`, `December 31,`, `Q4 2024`,
+  `2023-2024`, `2024 vs. 2023 % Change`) or a short digit-free label (`Total`, `Thereafter`,
+  `(In millions)`; at most `year_row_label_max_words` words and `year_row_label_max_chars`
+  characters, two new `ChunkingOptions` fields, `6` and `48` in `v2()`, `None` and refused under the
+  `"v1"` label), one cell holding a year. The period words are a fixed vocabulary, not an option.
+  A row with an amount, `$`, a lone `%`, a split parenthesis, a dash, a link or a long text is a
+  data row that holds a date
+  (an equity `Balance as of December 31, 2019` row, an exhibit, a share repurchase or a dividend
+  row): the fallback repeats nothing rather than copy it on every piece.
+
+### Known limitation
+
+- A head that fits `repeat_head_max_tokens` is repeated whole as in 0.3.0, closed by the first row
+  holding a year whatever it is: a data row with a date within the `repeat_head_max_rows` scan (an
+  equity balance row under a blank header) is repeated on every piece. Not changed here (the pure
+  years-row rule applies to the fallback only); Backlog follow-up.
+
+### Compatibility
+
+v1 output is unchanged (v1 repeats no row). v2 chunks change only for split blank-header tables
+whose head is over `repeat_head_max_tokens` and whose years row fits it: a v2 collection ingested
+with 0.3.0 needs a clean re-ingestion to get them; `replace(ChunkingOptions.v2(),
+repeat_year_row_alone=False)` keeps the 0.3.0 cut. **The `v2` label names both cuts**: a collection
+or a spool that records only `version="v2"` does not tell 0.3.0 chunks from 0.3.1 chunks, so a caller
+that records the cut must name `repeat_year_row_alone` in its own label (data-orchestrator does),
+and `year_row_label_max_words`/`year_row_label_max_chars` when it changes them from `v2()`.
+A repeated years row is one more held copy of its words for the coverage gate: like the repeated
+head rows of 0.3.0, it can hide a lost short line made of the same words (`coverage.py`, limits).
+
+## 0.3.0 — 2026-12-03
 
 Company filings: chunking v2 ingestion with its context, a coverage gate, tables that keep their year
 row, BM25 sparse vectors, a hybrid named-vector collection and hybrid search, section-aware points, a

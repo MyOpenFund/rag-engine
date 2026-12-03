@@ -477,11 +477,19 @@ def test_a_label_a_blank_row_then_years_skips_the_blank_row():
         assert piece.text.splitlines()[:4] == [BLANK_HEADER, SEPARATOR, lead[0], YEAR_ROW]
 
 
-def test_a_head_over_the_token_bound_repeats_the_header_alone():
+def test_a_head_over_the_token_bound_repeats_the_years_row_alone():
+    # 0.3.1: the head (a 130-word label row and the years row) is over the bound, the years row
+    # alone is not (repeat_year_row_alone, on in v2); without the fallback, the header alone.
     wide_label = "| " + " ".join(f"word{i}" for i in range(130)) + " |  |  |  |  |  |  |  |  |  |"
-    pieces = _table_chunks(_chunks(_document(BLANK_HEADER, [wide_label, YEAR_ROW])))
+    text = _document(BLANK_HEADER, [wide_label, YEAR_ROW])
+    pieces = _table_chunks(_chunks(text))
     assert len(pieces) >= 2
     for piece in pieces[1:]:
+        lines = piece.text.splitlines()
+        assert lines[:3] == [BLANK_HEADER, SEPARATOR, YEAR_ROW]
+        assert wide_label not in lines
+    options = dataclasses.replace(ChunkingOptions.v2(), repeat_year_row_alone=False)
+    for piece in _table_chunks(_chunks(text, options))[1:]:
         lines = piece.text.splitlines()
         assert lines[:2] == [BLANK_HEADER, SEPARATOR]
         assert wide_label not in lines and YEAR_ROW not in lines
@@ -499,3 +507,377 @@ def test_years_past_max_rows_repeat_the_first_non_blank_row_only():
     options = dataclasses.replace(ChunkingOptions.v2(), repeat_head_max_rows=4)
     for piece in _table_chunks(_chunks(_document(BLANK_HEADER, lead), options))[1:]:
         assert piece.text.splitlines()[2:6] == lead
+
+
+# --- the year row alone when the head does not fit (0.3.1) -------------------------------------
+
+#: The real AMZN FY2025 commitments table (Note 7, public SEC 10-K data), its note heading, its
+#: lead sentence and its footnotes: a label row (``Year Ended December 31,``) over the years row,
+#: 93 + 101 e5 tokens, over ``repeat_head_max_tokens`` (120) together, under it apart.
+AMZN_COMMITMENTS = FIXTURES / "real_table_amzn_fy2025_commitments.md"
+LEASES = "| Leases not yet commenced |"
+
+
+def _commitments() -> tuple[str, list[str]]:
+    text = AMZN_COMMITMENTS.read_text(encoding="utf-8")
+    table = [line for line in text.splitlines() if line.startswith("|")]
+    return "# Item 8. Financial Statements and Supplementary Data\n\n" + text, table
+
+
+def test_the_year_row_fallback_is_on_in_v2_only():
+    assert ChunkingOptions().repeat_year_row_alone is False
+    assert ChunkingOptions.v2().repeat_year_row_alone is True
+    assert "repeat_year_row_alone" in (ChunkingOptions.__doc__ or "")
+    assert "repeat_year_row_alone" in (ChunkingOptions.v2.__doc__ or "")
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"repeat_year_row_alone": True}, 'version "v1"'),
+        (
+            {"repeat_year_row_alone": 1, "max_chunk_token_count": 100, "version": "v2"},
+            "repeat_year_row_alone must be a bool",
+        ),
+    ],
+    ids=["labelled-v1", "not-a-bool"],
+)
+def test_the_year_row_fallback_is_validated(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        ChunkingOptions(**kwargs)
+
+
+def _commitments_options(**changes) -> ChunkingOptions:
+    # One token per word: label row 47 + years row 50 words. A bound of 60 holds the years row
+    # alone and not the two rows, as 120 does with the e5 tokenizer; a cap of 300 cuts the table
+    # in pieces of one or two rows, as 480 does with e5.
+    base = dataclasses.replace(
+        ChunkingOptions.v2(),
+        min_chunk_word_count=0,
+        max_chunk_token_count=300,
+        context_max_tokens=60,
+        repeat_head_max_tokens=60,
+    )
+    return dataclasses.replace(base, **changes)
+
+
+def test_amzn_commitments_repeat_the_year_row_alone_when_the_head_does_not_fit():
+    text, table = _commitments()
+    label, years = table[3], table[4]
+    assert "Year Ended December 31," in label and "| 2026 |" in years and "2026" not in label
+    tok = FakeTokenizer()
+    assert len(tok.encode(f"{label}\n{years}")) > 60 >= len(tok.encode(years))
+    chunks = _chunks(text, _commitments_options(), tok)
+    pieces = _table_chunks(chunks)
+    assert len(pieces) >= 3
+    assert all(len(tok.encode(c.embedded_text)) <= 300 for c in chunks)
+    # The piece that holds the head in place is as written; every later one repeats the years row alone.
+    in_place = next(n for n, piece in enumerate(pieces) if label in piece.text.splitlines())
+    assert years in pieces[in_place].text.splitlines()
+    for piece in pieces[in_place + 1 :]:
+        lines = piece.text.splitlines()
+        assert lines[:3] == [table[0], table[1], years], lines[:4]
+        assert label not in lines
+    (leases,) = [
+        piece for piece in pieces if any(line.startswith(LEASES) for line in piece.text.splitlines())
+    ]
+    assert years in leases.text.splitlines()
+    # Every row of the table is kept once, in order; only the years row is repeated.
+    body = [line for piece in pieces for line in piece.text.splitlines()[2:] if line != years]
+    assert body == [line for line in table[2:] if line != years]
+
+
+def test_amzn_commitments_without_the_fallback_repeat_nothing():
+    text, table = _commitments()
+    pieces = _table_chunks(_chunks(text, _commitments_options(repeat_year_row_alone=False)))
+    assert len(pieces) >= 3
+    assert sum(table[4] in piece.text.splitlines() for piece in pieces) == 1
+    for piece in pieces:
+        if table[4] not in piece.text.splitlines():
+            assert piece.text.splitlines()[2] not in (table[3], table[4])
+
+
+def test_a_head_that_fits_is_repeated_whole_whatever_the_fallback():
+    text, table = _commitments()
+    for fallback in (True, False):
+        options = _commitments_options(
+            max_chunk_token_count=480,
+            context_max_tokens=120,
+            repeat_head_max_tokens=120,
+            repeat_year_row_alone=fallback,
+        )
+        pieces = _table_chunks(_chunks(text, options))
+        assert len(pieces) >= 2
+        for piece in pieces[1:]:
+            assert piece.text.splitlines()[:4] == [table[0], table[1], table[3], table[4]]
+
+
+def test_a_year_row_alone_over_the_bound_repeats_nothing():
+    # Bound 40: neither the two rows (97 words) nor the years row alone (50 words) fit.
+    text, table = _commitments()
+    with_fallback = _chunks(text, _commitments_options(repeat_head_max_tokens=40))
+    without = _chunks(text, _commitments_options(repeat_head_max_tokens=40, repeat_year_row_alone=False))
+    assert with_fallback == without
+    assert sum(table[4] in piece.text.splitlines() for piece in _table_chunks(with_fallback)) == 1
+
+
+def test_no_year_row_within_the_scan_repeats_nothing_when_the_first_row_does_not_fit():
+    # Without a years row in the first repeat_head_max_rows rows the head is the first row alone:
+    # too wide for the bound, it is not repeated, and there is no years row to fall back on.
+    wide_label = "| " + " ".join(f"word{i}" for i in range(130)) + " |  |  |  |  |  |  |  |  |  |"
+    lead = [wide_label] + [f"| Label row {i} |  |  |  |  |  |  |  |  |  |" for i in range(2)] + [YEAR_ROW]
+    text = _document(BLANK_HEADER, lead)
+    pieces = _table_chunks(_chunks(text))
+    assert len(pieces) >= 2
+    assert pieces == _table_chunks(
+        _chunks(text, dataclasses.replace(ChunkingOptions.v2(), repeat_year_row_alone=False))
+    )
+    for piece in pieces[1:]:
+        assert piece.text.splitlines()[2] not in lead
+
+
+# --- only a pure years row is repeated alone (0.3.1, fix round 1) ------------------------------
+
+#: Real data rows (pilot 10-Ks, public SEC data) that contain a year and close a head scan: the
+#: fallback must not take them for a years row (equity statement, exhibit index, share
+#: repurchases, dividends with and without ``$`` cells).
+DATA_ROWS_WITH_A_YEAR = {
+    "equity-balance": (
+        "| Balance as of December 31, 2019 | | | $ | 19,921 |  |  | | | $ | 0 |"
+        "  |  | | | $ | 0 |  |  | | | $ | 703 |  |  | | | $ | 20,624 |  |"
+    ),
+    "exhibit": (
+        "| 32.2\\*\\* |  | [Certification of Chief Financial Officer Pursuant to Section 906 "
+        "of the Sarbanes-Oxley Act of 2002](msft-ex32_2.htm) |"
+        "  | X |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |"
+    ),
+    "repurchases": (
+        "| April 1, 2022 – April 30, 2022 |  |  | 9,124,963 |  |  | | $ | 289.34 |"
+        "  |  |  | 9,124,963 |  |  | $ | 45,869 |  |"
+    ),
+    "dividends": (
+        "| June 14, 2022 |  |  | August 18, 2022 |  |  |  | September 8, 2022 |"
+        "  |  | $ | 0.62 |  |  | $ | 4,627 |  |"
+    ),
+    "dividends-no-dollar": (
+        "| June 14, 2022 |  |  | August 18, 2022 |  |  |  | September 8, 2022 |"
+        "  |  |  | 0.62 |  |  |  | 4,621 |  |"
+    ),
+}
+
+#: Real years rows (pilot 10-Ks): years with labels, dates, comparisons (one with the no-break
+#: space MarkItDown keeps), a unit label.
+YEARS_ROWS = {
+    "years-and-comparisons": (
+        "|  | | | 2021 | | |  | | | 2020 | | |  | | | 2019 | | |  | | | 2021\u00a0vs 2020 % Change |"
+        " | |  | | | 2020 vs 2019 % Change | | |"
+    ),
+    "dates-double-space": "|  |  | June 30,  2025 | | | | | |  | June 30,  2024 | | | | | | |  |",
+    "one-date": "| June 30, 2022 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |",
+    "unit-and-dates": "| (In millions) |  | June 30,  2026 | |  |  | June 30,  2025 | |  |",
+    "range-labels": (
+        "|  | | | Total | | |  | | | 2022 | | |  | | | 2023-2024 | | |  | | | 2025-2026 |"
+        " | |  | | | Thereafter | | |"
+    ),
+    "synthetic-label": YEAR_ROW,
+}
+
+
+def _is_years_row(row: str, options: ChunkingOptions | None = None) -> bool:
+    from rag_engine.chunking import _is_years_row as is_years_row
+
+    return is_years_row(row, options or ChunkingOptions.v2())
+
+
+def test_the_label_bounds_are_v2_fields():
+    assert ChunkingOptions().year_row_label_max_words is None
+    assert ChunkingOptions().year_row_label_max_chars is None
+    assert ChunkingOptions.v2().year_row_label_max_words == 6
+    assert ChunkingOptions.v2().year_row_label_max_chars == 48
+    for name in ("year_row_label_max_words", "year_row_label_max_chars"):
+        assert name in (ChunkingOptions.__doc__ or "")
+        assert name in (ChunkingOptions.v2.__doc__ or "")
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"year_row_label_max_words": 6}, 'version "v1"'),
+        ({"year_row_label_max_chars": 48}, 'version "v1"'),
+        (
+            {"year_row_label_max_words": 0, "max_chunk_token_count": 100, "version": "v2"},
+            "year_row_label_max_words must be an integer of at least 1",
+        ),
+        (
+            {"year_row_label_max_chars": True, "max_chunk_token_count": 100, "version": "v2"},
+            "year_row_label_max_chars must be an integer of at least 1",
+        ),
+        (
+            {"year_row_label_max_chars": 4.5, "max_chunk_token_count": 100, "version": "v2"},
+            "year_row_label_max_chars must be an integer of at least 1",
+        ),
+    ],
+    ids=["words-labelled-v1", "chars-labelled-v1", "words-zero", "chars-bool", "chars-float"],
+)
+def test_the_label_bounds_are_validated(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        ChunkingOptions(**kwargs)
+
+
+def test_the_label_bounds_change_the_verdict():
+    row = YEARS_ROWS["unit-and-dates"]  # (In millions): 2 words, 13 characters
+    v2 = ChunkingOptions.v2()
+    assert _is_years_row(row, v2)
+    assert not _is_years_row(row, dataclasses.replace(v2, year_row_label_max_words=1))
+    assert not _is_years_row(row, dataclasses.replace(v2, year_row_label_max_chars=12))
+    assert _is_years_row(row, dataclasses.replace(v2, year_row_label_max_chars=13))
+    long_label = "| Fiscal 2025 |  | Quoted prices in active markets for identical assets |  |"
+    assert not _is_years_row(long_label, v2)
+    assert _is_years_row(
+        long_label, dataclasses.replace(v2, year_row_label_max_words=8, year_row_label_max_chars=60)
+    )
+    # None: no bound of its own.
+    unbounded = dataclasses.replace(v2, year_row_label_max_words=None, year_row_label_max_chars=None)
+    assert _is_years_row(long_label, unbounded)
+
+
+def test_the_label_bounds_reach_the_cut():
+    # A years row whose label is 3 words: repeated alone with v2, nothing with a 2-word bound.
+    row = "| Year over year |  | 2025 |  |  | 2024 |  |  | 2023 |  |"
+    wide_label = "| " + " ".join(f"word{i}" for i in range(130)) + " |  |  |  |  |  |  |  |  |  |"
+    text = _document(BLANK_HEADER, [wide_label, row])
+    for piece in _table_chunks(_chunks(text))[1:]:
+        assert piece.text.splitlines()[2] == row
+    tight = dataclasses.replace(ChunkingOptions.v2(), year_row_label_max_words=2)
+    off = dataclasses.replace(ChunkingOptions.v2(), repeat_year_row_alone=False)
+    assert _table_chunks(_chunks(text, tight)) == _table_chunks(_chunks(text, off))
+
+
+@pytest.mark.parametrize("row", DATA_ROWS_WITH_A_YEAR.values(), ids=DATA_ROWS_WITH_A_YEAR.keys())
+def test_a_data_row_with_a_year_is_not_a_years_row(row):
+    assert not _is_years_row(row)
+
+
+@pytest.mark.parametrize("row", YEARS_ROWS.values(), ids=YEARS_ROWS.keys())
+def test_a_real_years_row_is_a_years_row(row):
+    assert _is_years_row(row)
+
+
+def test_the_amzn_commitments_years_row_is_a_years_row():
+    _, table = _commitments()
+    assert _is_years_row(table[4])
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        BLANK_ROW,
+        "| Thereafter |  | Total |  |",  # labels, no year
+        "| 2025 |  | 1,000 |  |",  # a maturity row: amount
+        "| 2025 |  | 5 |  |",  # a bare number is no date part
+        "| 2025 |  | % |  |",
+        "| 2025 |  | (12 | ) |",
+        "| 2025 |  | — |  |",
+        "| Fiscal 2025 |  | Quoted prices in active markets for identical assets |  |",  # long text
+        "| 2025 |  | [Exhibit](ex.htm) |  |",
+        "| Weighted average 2025 |  |",  # words outside the period vocabulary next to a year
+    ],
+    ids=[
+        "blank",
+        "no-year",
+        "amount",
+        "bare-number",
+        "percent",
+        "parenthesis",
+        "dash",
+        "long-text",
+        "link",
+        "label-with-year",
+    ],
+)
+def test_a_row_that_is_not_pure_years_is_not_a_years_row(row):
+    assert not _is_years_row(row)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "| FY2024 |  | FY2023 |",
+        "| Fiscal 2023 |  | Fiscal Year 2022 |",
+        "| Q4 2024 |  | Q4 2023 |",
+        "| 2024 vs. 2023 |  |",
+        "| December 31, |  | 2024 |  | 2023 |",
+        "| Three Months Ended March 31, 2025 |  |",
+        "| As of December 31, |  | 2025 |",
+    ],
+    ids=["fy", "fiscal", "quarter", "versus", "date-then-years", "months-ended", "as-of"],
+)
+def test_period_label_forms_are_years_rows(row):
+    assert _is_years_row(row)
+
+
+@pytest.mark.parametrize("row", DATA_ROWS_WITH_A_YEAR.values(), ids=DATA_ROWS_WITH_A_YEAR.keys())
+def test_a_data_row_closing_an_over_bound_head_is_not_repeated(row):
+    # The scan stops at the first row with a year: a data row. The head is over the bound; the
+    # fallback must repeat nothing rather than that data row on every piece.
+    wide_label = "| " + " ".join(f"word{i}" for i in range(130)) + " |  |  |  |  |  |  |  |  |  |"
+    text = _document(BLANK_HEADER, [wide_label, row])
+    pieces = _table_chunks(_chunks(text))
+    assert len(pieces) >= 2
+    off = dataclasses.replace(ChunkingOptions.v2(), repeat_year_row_alone=False)
+    assert pieces == _table_chunks(_chunks(text, off))
+    assert sum(row in piece.text.splitlines() for piece in pieces) == 1
+
+
+@pytest.mark.parametrize("row", YEARS_ROWS.values(), ids=YEARS_ROWS.keys())
+def test_a_real_years_row_closing_an_over_bound_head_is_repeated_alone(row):
+    wide_label = "| " + " ".join(f"word{i}" for i in range(130)) + " |  |  |  |  |  |  |  |  |  |"
+    pieces = _table_chunks(_chunks(_document(BLANK_HEADER, [wide_label, row])))
+    assert len(pieces) >= 2
+    written = row.replace(" ", " ")  # the chunk text has no no-break space
+    for piece in pieces[1:]:
+        assert piece.text.splitlines()[:3] == [BLANK_HEADER, SEPARATOR, written]
+
+
+@pytest.mark.parametrize("row", DATA_ROWS_WITH_A_YEAR.values(), ids=DATA_ROWS_WITH_A_YEAR.keys())
+def test_a_head_that_fits_is_unchanged_even_when_it_ends_on_a_data_row(row):
+    # 0.3.0 behaviour kept for heads that fit: the first row with a year closes the head, pure or
+    # not (a known false positive, Backlog follow-up); this fix touches the fallback only.
+    pieces = _table_chunks(_chunks(_document(BLANK_HEADER, ["| (In millions) |  |  |  |", row])))
+    assert len(pieces) >= 2
+    for piece in pieces[1:]:
+        assert piece.text.splitlines()[2:4] == ["| (In millions) |  |  |  |", row]
+
+
+@pytest.mark.models
+def test_amzn_leases_not_commenced_span_in_one_chunk_with_e5(tmp_path, monkeypatch):
+    """The real case: production profile, e5 tokenizer, the eval span held by one chunk."""
+    import os
+
+    from rag_engine.chunking import load_tokenizer
+    from rag_engine.eval import load_questions
+
+    tok = load_tokenizer(
+        os.environ.get("RAG_ENGINE_MODEL_CACHE") or tmp_path, "intfloat/multilingual-e5-base"
+    )
+    text, table = _commitments()
+    label, years = table[3], table[4]
+    assert len(tok.encode(f"{label}\n{years}")) > 120 >= len(tok.encode(years))
+    options = dataclasses.replace(ChunkingOptions.v2(), min_chunk_word_count=0)
+    check = _script("check_filings_eval", monkeypatch)
+    (question,) = [
+        q
+        for q in load_questions(ROOT / "eval" / "filings_v2.jsonl")
+        if q.id == "amzn-fy25-leases-not-commenced"
+    ]
+    doc_id = question.expected_doc_ids[0]
+    title = "AMAZON COM INC 10-K for the period ended 2025-12-31, filed 2026-02-06"
+    for fallback, held in ((True, True), (False, False)):
+        chunks = chunk_markdown(
+            text,
+            options=dataclasses.replace(options, repeat_year_row_alone=fallback),
+            title=title,
+            tokenizer=tok,
+        )
+        assert all(len(tok.encode("passage: " + c.embedded_text)) <= 512 for c in chunks)
+        assert check.reachable(question, {doc_id: [c.text for c in chunks]})[0] is held
