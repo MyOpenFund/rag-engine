@@ -191,8 +191,13 @@ class ChunkingOptions:
       Unused without ``repeat_first_row_when_blank_header`` (one switch turns repetition off).
     - ``repeat_year_row_alone``: when the head rows take more than ``repeat_head_max_tokens`` and
       end with a years row (found within the ``repeat_head_max_rows`` scan), that years row alone
-      is repeated, if it fits the bound by itself; else nothing is repeated. A head of one row (a
-      years row first, or no years row in the scan) has nothing to fall back on.
+      is repeated, if it is a pure years row and fits the bound by itself; else nothing is
+      repeated. Pure: every non-empty cell a period (``2025``, ``FY2024``, ``June 30, 2025``,
+      ``Q4 2024``, ``2024 vs. 2023 % Change``) or a short digit-free label (``Total``,
+      ``(In millions)``), one of them a year; an amount, ``$``, a link or a long text makes it a
+      data row (an equity balance, a dividend or an exhibit row with a date), never repeated.
+      A head of one row (a years row first, or no years row in the scan) has nothing to fall
+      back on.
       Unused without ``repeat_first_row_when_blank_header`` (one switch turns repetition off).
     - ``version``: a label of the profile, ``"v1"`` or ``"v2"``, for a collection to record
       what it was ingested with. It changes nothing in the cut, and ``"v1"`` is refused when
@@ -944,6 +949,122 @@ def _is_blank_row(line: str) -> bool:
 #: A year-like cell value: the test for the row of years that closes the head of a table.
 _YEAR = re.compile(r"\b(19|20)\d\d\b")
 
+# The pure years row of :func:`_is_years_row` (the only row ``repeat_year_row_alone`` repeats).
+#: A year token: ``19xx``/``20xx``, ``FY2024``, ``FY24``.
+_YEAR_TOKEN = re.compile(r"(?:19|20)\d\d|FY'?(?:(?:19|20)\d\d|\d\d)", re.IGNORECASE)
+#: A token that anchors a period cell: a year token, ``Q1``-``Q4``, ``H1``/``H2`` or a month name.
+_PERIOD_ANCHOR = re.compile(
+    r"(?:19|20)\d\d|FY'?(?:(?:19|20)\d\d|\d\d)|Q[1-4]|H[12]|"
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+    r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?",
+    re.IGNORECASE,
+)
+#: The other words a period cell may hold (``Fiscal Year``, ``Three Months Ended``, ``As of``,
+#: ``2024 vs. 2023 % Change``).
+_PERIOD_WORDS = frozenset(
+    [
+        "fiscal",
+        "year",
+        "years",
+        "quarter",
+        "quarters",
+        "month",
+        "months",
+        "week",
+        "weeks",
+        "ended",
+        "ending",
+        "end",
+        "as",
+        "of",
+        "at",
+        "one",
+        "two",
+        "three",
+        "four",
+        "six",
+        "nine",
+        "twelve",
+        "fifty",
+        "first",
+        "second",
+        "third",
+        "fourth",
+        "vs",
+        "versus",
+        "change",
+        "%",
+        "and",
+        "to",
+        "through",
+        "period",
+    ]
+)
+#: A day of the month, allowed only in a cell that names a month (``June 30,``).
+_DAY = re.compile(r"(?:[1-9]|[12]\d|3[01])")
+#: A label cell: words without digits (``Total``, ``Thereafter``, ``(In millions)``).
+_LABEL_CELL = re.compile(r"[(]?[A-Za-z][A-Za-z &'’.,/()-]*")
+#: The longest label cell a years row may hold, in words and characters: column names such as
+#: ``Thereafter`` or ``(In millions, issuance by calendar year)``, not a sentence.
+_LABEL_MAX_WORDS = 6
+_LABEL_MAX_CHARS = 48
+
+
+def _is_period_cell(cell: str) -> bool:
+    """Whether ``cell`` names a period: years, ``FY``/``Q`` forms, month and day, period words only.
+
+    Tokens are words, numbers and ``%``; separators (spaces, commas, dashes, slashes, dots) are
+    ignored. Every token must be a year (``19xx``/``20xx``), an ``FY``/``Q``/``H`` form, a month
+    name, a day (1-31, only in a cell with a month) or a period word; one must be a year, an
+    ``FY``/``Q``/``H`` form or a month.
+    """
+    tokens = re.findall(r"[A-Za-z]+'?\d*|\d+|%|\S", cell)
+    tokens = [t for t in tokens if t not in {",", "-", "–", "—", "/", ".", "'"}]
+    anchors = [t for t in tokens if _PERIOD_ANCHOR.fullmatch(t.rstrip("."))]
+    if not anchors:
+        return False
+    has_month = any(t.rstrip(".").isalpha() for t in anchors)  # Q4, H1, FY24 hold a digit
+    for token in tokens:
+        word = token.rstrip(".")
+        if _PERIOD_ANCHOR.fullmatch(word) or word.lower() in _PERIOD_WORDS:
+            continue
+        if has_month and _DAY.fullmatch(word):
+            continue
+        return False
+    return True
+
+
+def _is_years_row(line: str) -> bool:
+    """Whether the table row ``line`` is a pure years row, the one row ``repeat_year_row_alone`` repeats.
+
+    Every non-empty cell is a period (:func:`_is_period_cell`: ``2025``, ``FY2024``, ``Fiscal
+    2023``, ``June 30, 2025``, ``December 31,``, ``Q4 2024``, ``2023-2024``, ``2024 vs. 2023 %
+    Change``) or a short label: letters only, no digit, at most ``_LABEL_MAX_WORDS`` words and
+    ``_LABEL_MAX_CHARS`` characters (``Total``, ``Thereafter``, ``(In millions)``); and one cell
+    holds a year (``19xx``/``20xx`` or ``FY``). An amount (``19,921``, ``0.62``, a lone number),
+    ``$``, a lone ``%``, a split parenthesis, a dash, a link or a long text makes the row a data
+    row: an equity balance, an exhibit, a repurchase or a dividend row with a date is not repeated.
+    """
+    cells = [cell.strip() for cell in line.strip().removeprefix("|").removesuffix("|").split("|")]
+    cells = [cell for cell in cells if cell]
+    if not cells:
+        return False
+    has_year = False
+    for cell in cells:
+        if _is_period_cell(cell):
+            has_year = has_year or any(
+                _YEAR_TOKEN.fullmatch(t) for t in re.findall(r"[A-Za-z]+'?\d*|\d+", cell)
+            )
+            continue
+        if (
+            _LABEL_CELL.fullmatch(cell)
+            and len(cell.split()) <= _LABEL_MAX_WORDS
+            and len(cell) <= _LABEL_MAX_CHARS
+        ):
+            continue
+        return False
+    return has_year
+
 
 def _head_rows(header: list[str], rows: list[str], options: ChunkingOptions, count) -> list[int]:
     """The indexes in ``rows`` of the head rows every piece repeats after the separator; ``[]``: none.
@@ -951,7 +1072,9 @@ def _head_rows(header: list[str], rows: list[str], options: ChunkingOptions, cou
     With ``repeat_first_row_when_blank_header`` and a blank header row: the leading non-blank rows
     through the first one with a year (within ``repeat_head_max_rows`` non-blank rows), else the
     first non-blank row alone. When the head takes more than ``repeat_head_max_tokens``: its years
-    row alone with ``repeat_year_row_alone``, if the head ends with one and it fits; else ``[]``.
+    row alone with ``repeat_year_row_alone``, if the head ends with a pure years row
+    (:func:`_is_years_row`) and it fits; else ``[]``. A head that fits is kept whatever its last
+    row (the first row with a year: a data row holding a date is a known false positive there).
     """
     if not options.repeat_first_row_when_blank_header or not _is_blank_row(header[0]):
         return []
@@ -966,7 +1089,7 @@ def _head_rows(header: list[str], rows: list[str], options: ChunkingOptions, cou
         return head
     if options.repeat_year_row_alone and through is not None and through > 1:
         years = head[-1]
-        if count(rows[years]) <= bound:
+        if _is_years_row(rows[years]) and count(rows[years]) <= bound:
             return [years]
     return []
 

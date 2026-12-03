@@ -636,6 +636,155 @@ def test_no_year_row_within_the_scan_repeats_nothing_when_the_first_row_does_not
         assert piece.text.splitlines()[2] not in lead
 
 
+# --- only a pure years row is repeated alone (0.3.1, fix round 1) ------------------------------
+
+#: Real data rows (pilot 10-Ks, public SEC data) that contain a year and close a head scan: the
+#: fallback must not take them for a years row (equity statement, exhibit index, share
+#: repurchases, dividends with and without ``$`` cells).
+DATA_ROWS_WITH_A_YEAR = {
+    "equity-balance": (
+        "| Balance as of December 31, 2019 | | | $ | 19,921 |  |  | | | $ | 0 |"
+        "  |  | | | $ | 0 |  |  | | | $ | 703 |  |  | | | $ | 20,624 |  |"
+    ),
+    "exhibit": (
+        "| 32.2\\*\\* |  | [Certification of Chief Financial Officer Pursuant to Section 906 "
+        "of the Sarbanes-Oxley Act of 2002](msft-ex32_2.htm) |"
+        "  | X |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |"
+    ),
+    "repurchases": (
+        "| April 1, 2022 – April 30, 2022 |  |  | 9,124,963 |  |  | | $ | 289.34 |"
+        "  |  |  | 9,124,963 |  |  | $ | 45,869 |  |"
+    ),
+    "dividends": (
+        "| June 14, 2022 |  |  | August 18, 2022 |  |  |  | September 8, 2022 |"
+        "  |  | $ | 0.62 |  |  | $ | 4,627 |  |"
+    ),
+    "dividends-no-dollar": (
+        "| June 14, 2022 |  |  | August 18, 2022 |  |  |  | September 8, 2022 |"
+        "  |  |  | 0.62 |  |  |  | 4,621 |  |"
+    ),
+}
+
+#: Real years rows (pilot 10-Ks): years with labels, dates, comparisons (one with the no-break
+#: space MarkItDown keeps), a unit label.
+YEARS_ROWS = {
+    "years-and-comparisons": (
+        "|  | | | 2021 | | |  | | | 2020 | | |  | | | 2019 | | |  | | | 2021\u00a0vs 2020 % Change |"
+        " | |  | | | 2020 vs 2019 % Change | | |"
+    ),
+    "dates-double-space": "|  |  | June 30,  2025 | | | | | |  | June 30,  2024 | | | | | | |  |",
+    "one-date": "| June 30, 2022 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |",
+    "unit-and-dates": "| (In millions) |  | June 30,  2026 | |  |  | June 30,  2025 | |  |",
+    "range-labels": (
+        "|  | | | Total | | |  | | | 2022 | | |  | | | 2023-2024 | | |  | | | 2025-2026 |"
+        " | |  | | | Thereafter | | |"
+    ),
+    "synthetic-label": YEAR_ROW,
+}
+
+
+def _is_years_row(row: str) -> bool:
+    from rag_engine.chunking import _is_years_row as is_years_row
+
+    return is_years_row(row)
+
+
+@pytest.mark.parametrize("row", DATA_ROWS_WITH_A_YEAR.values(), ids=DATA_ROWS_WITH_A_YEAR.keys())
+def test_a_data_row_with_a_year_is_not_a_years_row(row):
+    assert not _is_years_row(row)
+
+
+@pytest.mark.parametrize("row", YEARS_ROWS.values(), ids=YEARS_ROWS.keys())
+def test_a_real_years_row_is_a_years_row(row):
+    assert _is_years_row(row)
+
+
+def test_the_amzn_commitments_years_row_is_a_years_row():
+    _, table = _commitments()
+    assert _is_years_row(table[4])
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        BLANK_ROW,
+        "| Thereafter |  | Total |  |",  # labels, no year
+        "| 2025 |  | 1,000 |  |",  # a maturity row: amount
+        "| 2025 |  | 5 |  |",  # a bare number is no date part
+        "| 2025 |  | % |  |",
+        "| 2025 |  | (12 | ) |",
+        "| 2025 |  | — |  |",
+        "| Fiscal 2025 |  | Quoted prices in active markets for identical assets |  |",  # long text
+        "| 2025 |  | [Exhibit](ex.htm) |  |",
+        "| Weighted average 2025 |  |",  # words outside the period vocabulary next to a year
+    ],
+    ids=[
+        "blank",
+        "no-year",
+        "amount",
+        "bare-number",
+        "percent",
+        "parenthesis",
+        "dash",
+        "long-text",
+        "link",
+        "label-with-year",
+    ],
+)
+def test_a_row_that_is_not_pure_years_is_not_a_years_row(row):
+    assert not _is_years_row(row)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "| FY2024 |  | FY2023 |",
+        "| Fiscal 2023 |  | Fiscal Year 2022 |",
+        "| Q4 2024 |  | Q4 2023 |",
+        "| 2024 vs. 2023 |  |",
+        "| December 31, |  | 2024 |  | 2023 |",
+        "| Three Months Ended March 31, 2025 |  |",
+        "| As of December 31, |  | 2025 |",
+    ],
+    ids=["fy", "fiscal", "quarter", "versus", "date-then-years", "months-ended", "as-of"],
+)
+def test_period_label_forms_are_years_rows(row):
+    assert _is_years_row(row)
+
+
+@pytest.mark.parametrize("row", DATA_ROWS_WITH_A_YEAR.values(), ids=DATA_ROWS_WITH_A_YEAR.keys())
+def test_a_data_row_closing_an_over_bound_head_is_not_repeated(row):
+    # The scan stops at the first row with a year: a data row. The head is over the bound; the
+    # fallback must repeat nothing rather than that data row on every piece.
+    wide_label = "| " + " ".join(f"word{i}" for i in range(130)) + " |  |  |  |  |  |  |  |  |  |"
+    text = _document(BLANK_HEADER, [wide_label, row])
+    pieces = _table_chunks(_chunks(text))
+    assert len(pieces) >= 2
+    off = dataclasses.replace(ChunkingOptions.v2(), repeat_year_row_alone=False)
+    assert pieces == _table_chunks(_chunks(text, off))
+    assert sum(row in piece.text.splitlines() for piece in pieces) == 1
+
+
+@pytest.mark.parametrize("row", YEARS_ROWS.values(), ids=YEARS_ROWS.keys())
+def test_a_real_years_row_closing_an_over_bound_head_is_repeated_alone(row):
+    wide_label = "| " + " ".join(f"word{i}" for i in range(130)) + " |  |  |  |  |  |  |  |  |  |"
+    pieces = _table_chunks(_chunks(_document(BLANK_HEADER, [wide_label, row])))
+    assert len(pieces) >= 2
+    written = row.replace(" ", " ")  # the chunk text has no no-break space
+    for piece in pieces[1:]:
+        assert piece.text.splitlines()[:3] == [BLANK_HEADER, SEPARATOR, written]
+
+
+@pytest.mark.parametrize("row", DATA_ROWS_WITH_A_YEAR.values(), ids=DATA_ROWS_WITH_A_YEAR.keys())
+def test_a_head_that_fits_is_unchanged_even_when_it_ends_on_a_data_row(row):
+    # 0.3.0 behaviour kept for heads that fit: the first row with a year closes the head, pure or
+    # not (a known false positive, Backlog follow-up); this fix touches the fallback only.
+    pieces = _table_chunks(_chunks(_document(BLANK_HEADER, ["| (In millions) |  |  |  |", row])))
+    assert len(pieces) >= 2
+    for piece in pieces[1:]:
+        assert piece.text.splitlines()[2:4] == ["| (In millions) |  |  |  |", row]
+
+
 @pytest.mark.models
 def test_amzn_leases_not_commenced_span_in_one_chunk_with_e5(tmp_path, monkeypatch):
     """The real case: production profile, e5 tokenizer, the eval span held by one chunk."""
