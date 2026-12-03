@@ -27,6 +27,8 @@ Keys written by the engine (``RESERVED_KEYS``; caller metadata may not set them)
 - ``section``, ``section_kind``: the section of a filing the chunk belongs to (``"Item 7"``,
   ``"EX-31"``) and its kind (``"item"``, ``"exhibit"``, ``"other"``), written by
   ``rag_engine.sections.section_points`` only. Absent on any other point.
+  ``section_points`` also writes a section's own ``url`` (``Section.url``) as the ``source_url``
+  of its points, in the place of the metadata's; ``source_url`` itself stays caller metadata.
 
 Keys copied from the caller's metadata. The engine does not change them; the
 MyOpenFund vault source provides these today, each one left out when the vault

@@ -54,6 +54,11 @@ and `search` without `mode` behave as in 0.2.1.
 - **Section-aware points** (`rag_engine.sections`: `section_points`, `Section`, `SectionPoints`,
   `SECTION_KINDS`): a filing's Markdown cut at its sidecar's sections (which must tile it), each section
   chunked alone, every point carrying its `section` and `section_kind`, behind the coverage gate.
+- **Per-section source document** (`Section.url`, optional, last field, default `None`): a section with
+  its own source document (an exhibit filed apart from the primary document) gives its points that
+  `source_url`, in the place of the metadata's; the other sections keep the metadata's, and `document_url`
+  (the primary document) is never changed. `Section` built positionally, and sections without a `url`, give
+  the same payloads as before. `source_url` stays caller metadata, not a reserved key.
 - **Spool** (`rag_engine.spool`: `write_spool`, `read_spool`, `load_spool`, `SpoolError`, `SPOOL_FORMAT`,
   `SPOOL_REASONS`): the points of one filing in one pickle-free `.npz` with its model, chunking, sparse
   parameters and layout, validated when written and read, and refused at load when it does not fit the
