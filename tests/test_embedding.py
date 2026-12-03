@@ -10,6 +10,7 @@ comparison of the two real backends, and the check of the pinned ONNX file, are 
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import logging
 import os
@@ -405,7 +406,7 @@ def test_torch_revision_is_passed_to_the_model_and_exposed(stubs):
     assert embedder.model_revision == revision
 
 
-def test_torch_without_a_revision_passes_none_and_exposes_none(stubs):
+def test_torch_without_a_revision_passes_no_revision_and_exposes_none(stubs):
     embedder = TorchEmbedder(SPEC)
     assert "revision" not in StubModel.instances[0].init_kwargs  # the Hub's default branch
     assert embedder.model_revision is None
@@ -1682,6 +1683,15 @@ def test_factory_finds_the_pinned_revision_without_case(stubs):
 
 def test_factory_gives_no_revision_for_a_model_outside_the_table(stubs):
     embedder = make_embedder(Settings(model_name="stub/model", model_dim=8))
+    assert "revision" not in StubModel.instances[0].init_kwargs
+    assert embedder.model_revision is None
+
+
+def test_factory_gives_no_revision_when_the_onnx_files_come_from_another_repository(stubs, monkeypatch):
+    """A table entry with ``hf`` pins a commit of that other repository: not one of the model's."""
+    entry = dataclasses.replace(embedding_mod.ONNX_MODELS[E5], hf="someone/e5-onnx-export")
+    monkeypatch.setattr(embedding_mod, "ONNX_MODELS", {E5: entry})
+    embedder = make_embedder(Settings(model_name=E5, model_dim=8))
     assert "revision" not in StubModel.instances[0].init_kwargs
     assert embedder.model_revision is None
 

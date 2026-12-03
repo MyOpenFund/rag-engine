@@ -170,8 +170,12 @@ class BaseEmbedder:
     A backend subclasses it and implements :meth:`_embed`; it overrides :meth:`release` when it
     holds something to free. It can be used as a context manager, which releases it on exit.
 
-    ``model_revision`` is the revision (a commit of the Hugging Face repository) the model files
-    were loaded at, or ``None`` when the backend pins none: record it with the vectors.
+    ``model_revision`` is the revision the model files were requested at: a commit of the Hugging
+    Face repository when the table pins one (or a caller passes one), a branch name if a caller
+    passes that, ``None`` when none was requested (the default branch, whatever commit it was).
+    Record it with the vectors, and refuse to record anything but a commit where it must
+    identify the files. It is defined on :class:`BaseEmbedder`, not on the :class:`Embedder`
+    protocol: read it with ``getattr(embedder, "model_revision", None)`` from other embedders.
     """
 
     model_revision: str | None = None
@@ -988,14 +992,19 @@ def make_embedder(settings: Settings, **kwargs: Any) -> Embedder:
 
     The torch backend's ``revision`` defaults to the commit :data:`ONNX_MODELS` pins for the
     model (the files the onnx backend embeds queries with, compared without case), and to
-    ``None`` for a model outside the table. The embedder's ``model_revision`` says which.
+    ``None`` for a model outside the table or whose entry takes its files from another
+    repository (``hf``). The embedder's ``model_revision`` says which.
     """
     spec = ModelSpec.from_settings(settings)
     if settings.backend == "torch":
         kwargs.setdefault("cache_dir", settings.model_cache)
         if "revision" not in kwargs:
             known = _pinned_model(spec.name)
-            kwargs["revision"] = known.revision if known is not None else None
+            # A pin of files kept in another repository (``hf``) is not a commit of this model's.
+            same_repository = known is not None and (
+                known.hf is None or known.hf.lower() == spec.name.lower()
+            )
+            kwargs["revision"] = known.revision if same_repository else None
         return TorchEmbedder(spec, **kwargs)
     if settings.backend == "onnx":
         kwargs.setdefault("cache_dir", settings.model_cache)
