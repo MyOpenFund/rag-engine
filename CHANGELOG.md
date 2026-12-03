@@ -14,7 +14,20 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
   commitments table, head 93 + 101 e5 tokens over 120, whose `Leases not yet commenced` row lost
   its years (eval question `amzn-fy25-leases-not-commenced`, now held by one chunk). A head whose
   years row alone is over the bound, or with no years row in the `repeat_head_max_rows` scan,
-  repeats nothing, as before.
+  repeats nothing, as before. **Only a pure years row is repeated alone**: every non-empty cell a
+  period (`2025`, `FY2024`, `Fiscal 2023`, `June 30, 2025`, `December 31,`, `Q4 2024`,
+  `2023-2024`, `2024 vs. 2023 % Change`) or a short digit-free label (`Total`, `Thereafter`,
+  `(In millions)`; at most 6 words and 48 characters), one cell holding a year. A row with an amount,
+  `$`, a lone `%`, a split parenthesis, a dash, a link or a long text is a data row that holds a date
+  (an equity `Balance as of December 31, 2019` row, an exhibit, a share repurchase or a dividend
+  row): the fallback repeats nothing rather than copy it on every piece.
+
+### Known limitation
+
+- A head that fits `repeat_head_max_tokens` is repeated whole as in 0.3.0, closed by the first row
+  holding a year whatever it is: a data row with a date within the `repeat_head_max_rows` scan (an
+  equity balance row under a blank header) is repeated on every piece. Not changed here (the pure
+  years-row rule applies to the fallback only); Backlog follow-up.
 
 ### Compatibility
 
