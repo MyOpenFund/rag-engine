@@ -185,8 +185,14 @@ class ChunkingOptions:
       ``None``: the first non-blank row alone.
       Unused without ``repeat_first_row_when_blank_header`` (one switch turns repetition off).
     - ``repeat_head_max_tokens``: the most tokens the head rows may take (counted by the tokenizer,
-      its special tokens included); a longer head is not repeated, the pieces get the header alone.
+      its special tokens included); a longer head is not repeated whole (see
+      ``repeat_year_row_alone``), the pieces get the header alone.
       ``None``: no bound of its own.
+      Unused without ``repeat_first_row_when_blank_header`` (one switch turns repetition off).
+    - ``repeat_year_row_alone``: when the head rows take more than ``repeat_head_max_tokens`` and
+      end with a years row (found within the ``repeat_head_max_rows`` scan), that years row alone
+      is repeated, if it fits the bound by itself; else nothing is repeated. A head of one row (a
+      years row first, or no years row in the scan) has nothing to fall back on.
       Unused without ``repeat_first_row_when_blank_header`` (one switch turns repetition off).
     - ``version``: a label of the profile, ``"v1"`` or ``"v2"``, for a collection to record
       what it was ingested with. It changes nothing in the cut, and ``"v1"`` is refused when
@@ -205,6 +211,7 @@ class ChunkingOptions:
     repeat_first_row_when_blank_header: bool = False
     repeat_head_max_rows: int | None = None
     repeat_head_max_tokens: int | None = None
+    repeat_year_row_alone: bool = False
     version: str = "v1"
 
     @classmethod
@@ -224,6 +231,9 @@ class ChunkingOptions:
         - ``repeat_head_max_rows=3``: a label row (``Year Ended December 31,``), a unit row and the
           years row, the most seen in converted 10-Ks.
         - ``repeat_head_max_tokens=120``: as ``context_max_tokens``, a quarter of the cap.
+        - ``repeat_year_row_alone=True``: a head over that bound (a wide label row over a wide
+          years row, as in AMZN's commitments table) still repeats its years row when that row
+          fits the bound alone.
 
         A collection ingested with v1 needs a clean re-ingestion to move to v2.
         """
@@ -236,6 +246,7 @@ class ChunkingOptions:
             repeat_first_row_when_blank_header=True,
             repeat_head_max_rows=3,
             repeat_head_max_tokens=120,
+            repeat_year_row_alone=True,
             version="v2",
         )
 
@@ -299,6 +310,10 @@ class ChunkingOptions:
                 "repeat_first_row_when_blank_header must be a bool, "
                 f"got {self.repeat_first_row_when_blank_header!r}"
             )
+        if not isinstance(self.repeat_year_row_alone, bool):
+            raise ValueError(  # noqa: TRY004
+                f"repeat_year_row_alone must be a bool, got {self.repeat_year_row_alone!r}"
+            )
         if self.repeat_first_row_when_blank_header and self.max_chunk_token_count is None:
             raise ValueError(
                 "repeat_first_row_when_blank_header repeats a row in the pieces of a table split under "
@@ -315,6 +330,7 @@ class ChunkingOptions:
             or self.repeat_first_row_when_blank_header
             or self.repeat_head_max_rows is not None
             or self.repeat_head_max_tokens is not None
+            or self.repeat_year_row_alone
         ):
             raise ValueError(
                 'version "v1" is the profile without any v2 field: set version="v2" (or use v2())'
@@ -932,7 +948,8 @@ def _head_rows(header: list[str], rows: list[str], options: ChunkingOptions, cou
 
     With ``repeat_first_row_when_blank_header`` and a blank header row: the leading non-blank rows
     through the first one with a year (within ``repeat_head_max_rows`` non-blank rows), else the
-    first non-blank row alone; ``[]`` when the head takes more than ``repeat_head_max_tokens``.
+    first non-blank row alone. When the head takes more than ``repeat_head_max_tokens``: its years
+    row alone with ``repeat_year_row_alone``, if the head ends with one and it fits; else ``[]``.
     """
     if not options.repeat_first_row_when_blank_header or not _is_blank_row(header[0]):
         return []
@@ -940,12 +957,16 @@ def _head_rows(header: list[str], rows: list[str], options: ChunkingOptions, cou
     candidates = [index for index, row in enumerate(rows) if not _is_blank_row(row)][:limit]
     if not candidates:
         return []
-    through = next((n for n, index in enumerate(candidates, 1) if _YEAR.search(rows[index])), 1)
-    head = candidates[:through]
+    through = next((n for n, index in enumerate(candidates, 1) if _YEAR.search(rows[index])), None)
+    head = candidates[: through or 1]
     bound = options.repeat_head_max_tokens
-    if bound is not None and count("\n".join(rows[index] for index in head)) > bound:
-        return []
-    return head
+    if bound is None or count("\n".join(rows[index] for index in head)) <= bound:
+        return head
+    if options.repeat_year_row_alone and through is not None and through > 1:
+        years = head[-1]
+        if count(rows[years]) <= bound:
+            return [years]
+    return []
 
 
 def _split_table(header: list[str], rows: list[str], fits, count, options: ChunkingOptions) -> list[str]:
