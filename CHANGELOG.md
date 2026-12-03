@@ -2,7 +2,7 @@
 
 All notable changes to rag-engine are recorded here. Versions follow [semantic versioning](https://semver.org).
 
-## 0.3.1 — unreleased
+## 0.3.1 — 2026-12-03
 
 ### Changed
 
@@ -21,9 +21,13 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
 v1 output is unchanged (v1 repeats no row). v2 chunks change only for split blank-header tables
 whose head is over `repeat_head_max_tokens` and whose years row fits it: a v2 collection ingested
 with 0.3.0 needs a clean re-ingestion to get them; `replace(ChunkingOptions.v2(),
-repeat_year_row_alone=False)` keeps the 0.3.0 cut.
+repeat_year_row_alone=False)` keeps the 0.3.0 cut. **The `v2` label names both cuts**: a collection
+or a spool that records only `version="v2"` does not tell 0.3.0 chunks from 0.3.1 chunks, so a caller
+that records the cut must name `repeat_year_row_alone` in its own label (data-orchestrator does).
+A repeated years row is one more held copy of its words for the coverage gate: like the repeated
+head rows of 0.3.0, it can hide a lost short line made of the same words (`coverage.py`, limits).
 
-## 0.3.0 — unreleased
+## 0.3.0 — 2026-12-03
 
 Company filings: chunking v2 ingestion with its context, a coverage gate, tables that keep their year
 row, BM25 sparse vectors, a hybrid named-vector collection and hybrid search, section-aware points, a

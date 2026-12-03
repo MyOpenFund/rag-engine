@@ -185,8 +185,8 @@ class ChunkingOptions:
       ``None``: the first non-blank row alone.
       Unused without ``repeat_first_row_when_blank_header`` (one switch turns repetition off).
     - ``repeat_head_max_tokens``: the most tokens the head rows may take (counted by the tokenizer,
-      its special tokens included); a longer head is not repeated whole (see
-      ``repeat_year_row_alone``), the pieces get the header alone.
+      its special tokens included); a longer head is not repeated whole: the pieces get the
+      header and, with ``repeat_year_row_alone``, its years row alone, else the header alone.
       ``None``: no bound of its own.
       Unused without ``repeat_first_row_when_blank_header`` (one switch turns repetition off).
     - ``repeat_year_row_alone``: when the head rows take more than ``repeat_head_max_tokens`` and
@@ -196,7 +196,9 @@ class ChunkingOptions:
       Unused without ``repeat_first_row_when_blank_header`` (one switch turns repetition off).
     - ``version``: a label of the profile, ``"v1"`` or ``"v2"``, for a collection to record
       what it was ingested with. It changes nothing in the cut, and ``"v1"`` is refused when
-      any of the fields above is set, so the label cannot misstate the cut.
+      any of the fields above is set, so it cannot claim a v1 cut that is not; ``"v2"`` names
+      every v2 cut (0.3.0 and 0.3.1 differ by ``repeat_year_row_alone``): a caller that records
+      the cut names the fields that tell them apart.
     """
 
     max_headers_to_use: str = "h4"
