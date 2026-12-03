@@ -238,3 +238,39 @@ def test_real_accented_name_is_covered_and_its_loss_refused():
     name = unicodedata.normalize("NFKD", "| Renée J. James |  |  |  |  |")
     kept = [_chunk(c.text.replace(name, ""), c.context) for c in chunks]
     assert missing_lines(text, kept) == ["| Renée J. James |  |  |  |  |"]
+
+
+def test_a_short_line_before_the_first_window_in_its_chunk_does_not_hide_it():
+    """A line of the long line's first words, in the chunk of its first window: the window counts."""
+    text = "word0 word1\n" + LONG + "\n"
+    words = LONG.split()
+    chunks = [_chunk("word0 word1\n" + " ".join(words[0:12])), _chunk(" ".join(words[9:21]))]
+    chunks.append(_chunk(" ".join(words[19:30])))
+    assert missing_lines(text, chunks) == []
+
+
+def test_a_prefix_line_in_the_chunk_before_the_first_window_does_not_hide_it():
+    """A whole line, in chunk n-1, that opens the long line and is as long as its first window."""
+    prefix = " ".join(LONG.split()[:15])
+    chunks = [_chunk(prefix)] + _windows((0, 15), (12, 24), (21, 30))
+    assert missing_lines(prefix + "\n" + LONG + "\n", chunks) == []
+
+
+#: A paragraph longer than the production cap (480 tokens): the chunker windows it.
+LONG_PARAGRAPH = " ".join(f"term{n}" for n in range(900))
+
+
+@needs_chunker
+def test_real_long_paragraph_opening_with_its_heading_words_is_covered():
+    text = "## Competition\n\nCompetition " + LONG_PARAGRAPH + "\n"
+    chunks = chunk_markdown(text, options=PRODUCTION, title="Acme Corp 10-K 2024", tokenizer=WordTokenizer())
+    assert len(chunks) >= 2  # the paragraph was windowed
+    assert missing_lines(text, chunks) == []
+
+
+@needs_chunker
+def test_real_long_paragraph_opening_with_the_title_is_covered():
+    text = "Acme Corp " + LONG_PARAGRAPH + "\n"
+    chunks = chunk_markdown(text, options=PRODUCTION, title="Acme Corp", tokenizer=WordTokenizer())
+    assert len(chunks) >= 2
+    assert missing_lines(text, chunks) == []

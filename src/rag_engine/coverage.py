@@ -31,6 +31,8 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Sequence
+from itertools import groupby
+from operator import itemgetter
 
 from .chunking import Chunk
 from .errors import RagEngineError
@@ -125,13 +127,20 @@ def _window_covers(line: str, seen: list[tuple[int, str]]) -> int:
     pieces = [(number, piece) for number, piece in seen if piece.strip() and piece != line and piece in line]
     covers = held = 0
     last = -1
-    for number, piece in pieces:
-        if number <= last:
-            continue
-        if held and number != last + 1:  # a gap in the chain: start again from this piece
+    for number, chunk_pieces in groupby(pieces, key=itemgetter(0)):
+        if held and number != last + 1:  # a gap in the chain: start again from this chunk
             held = 0
-        length = len(piece.split())
-        ends = [start + length for start in _starts(piece, line) if start <= held < start + length]
+        # Every piece of the chunk is tried against the words held before it, and against the
+        # line's start (a first window opens a chain afresh), and the one that runs furthest is
+        # kept: a short line or a label that opens the long line (its heading, the filing title),
+        # in this chunk or the one before, must not take the place of the first window.
+        ends = [
+            start + length
+            for _, piece in chunk_pieces
+            for length in (len(piece.split()),)
+            for start in _starts(piece, line)
+            if start == 0 or start <= held < start + length
+        ]
         if not ends:
             continue
         held, last = max(ends), number
