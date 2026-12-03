@@ -254,7 +254,7 @@ def test_refuses_bad_options(kwargs):
 
 @pytest.mark.parametrize("time_limit", [np.float32(0.5), np.float64(0.5), np.int64(1), 1, 0.5])
 def test_time_limit_accepts_numpy_numbers(monkeypatch, time_limit):
-    import eigenmind
+    eigenmind = pytest.importorskip("eigenmind")
 
     seen = {}
     original = eigenmind.supported_diversity
