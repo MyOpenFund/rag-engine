@@ -404,3 +404,12 @@ def test_a_prefix_paragraph_does_not_hide_a_lost_first_window():
     text = prefix + "\n\n" + LONG + "\n"
     assert missing_lines(text, [_chunk(prefix), *_windows((0, 12), (9, 21), (19, 30))]) == []
     assert missing_lines(text, [_chunk("x"), *_windows((9, 21), (19, 30))]) != []
+
+
+@pytest.mark.parametrize("opening", ["Restricted", "Restricted Shares"])
+def test_a_paragraph_that_opens_with_its_heading_words_is_not_the_heading(opening):
+    # "Heading" twice in a row makes the count short, so that the walk decides.
+    text = f"## Heading\n\nA.\n\n## Heading\n\nB.\n\n## Restricted Shares\n\n{opening}\nshare grants.\n"
+    chunks = [_chunk("A.", "T › Heading"), _chunk("B.", "T › Heading")]
+    assert missing_lines(text, [*chunks, _chunk(f"{opening}\nshare grants.", "T › Restricted Shares")]) == []
+    assert missing_lines(text, [*chunks, _chunk("share grants.", "T › Restricted Shares")]) != []

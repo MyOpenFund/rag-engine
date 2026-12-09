@@ -31,7 +31,7 @@ import numpy as np
 from qdrant_client import models
 
 from .chunking import Chunk, ChunkingOptions, chunk_markdown
-from .coverage import CoverageError, checked_lines, missing_lines
+from .coverage import CoverageError, checked_lines, lost_in_order, missing_lines
 from .embedding import Embedder
 from .schema import build_payload, page_for_id, point_id
 from .sparse import SparseEncoder
@@ -185,7 +185,8 @@ def _chunk_section(
         if len(lost) <= allowed or not demote:
             return chunks, lost, demoted
         # The lost lines of the text as it is now: a demoted line no longer has its marks.
-        changed = _demote_headings(source, missing_lines(source, chunks, digit_lines=digit_lines))
+        short = missing_lines(source, chunks, digit_lines=digit_lines)
+        changed = _demote_headings(source, lost_in_order(source, chunks, short))
         if changed == source:
             return chunks, lost, demoted
         source, demoted = changed, True

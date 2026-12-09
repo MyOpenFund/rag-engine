@@ -207,9 +207,9 @@ def _lines_lost_in_order(text: str, chunks: Sequence[Chunk]) -> set[str]:
     at = offset = 0  # the line of the cursor, and how much of it the windows hold so far
     window_chunk = -1  # the chunk that held the last window
 
-    def place(index: int, piece: str) -> int | None:
-        """How far ``piece`` runs from the start of line ``index``; None when it is not there."""
-        return len(piece) if index < total and lines[index].startswith(piece) else None
+    def place(index: int, piece: str) -> bool:
+        """Whether line ``index`` is ``piece``, or opens with it (its first window)."""
+        return index < total and lines[index].startswith(piece)
 
     def move(index: int, end: int, number: int) -> None:
         nonlocal at, offset, window_chunk
@@ -235,29 +235,39 @@ def _lines_lost_in_order(text: str, chunks: Sequence[Chunk]) -> set[str]:
                 if ends:
                     move(at, max(ends), number)
                     continue
-            index = at
-            passed: set[str] = set()  # the headings passed over on the way
-            while (end := place(index, piece)) is None:
+            # Past the headings this chunk carries in its context, as far as the line is found: a
+            # paragraph that opens with the words of its heading is not the heading.
+            found: tuple[int, set[str]] | None = None
+            index, passed = at, set()
+            while True:
+                if place(index, piece):
+                    found = index, set(passed)
                 if offset or index >= total or not is_heading[index] or lines[index] not in labels - passed:
                     break
                 passed.add(lines[index])
                 index += 1
-            if end is not None:
-                labels -= passed
-                move(index, end, number)
+            if found is not None:
+                labels -= found[1]
+                move(found[0], len(piece), number)
                 continue
             if piece in had:
                 continue
             # A last window may add only punctuation (a closing pipe) to the overlap it repeats.
             if at and not offset and number == window_chunk + 1 and lines[at - 1].endswith(piece):
                 continue
-            index = next((n for n in range(at, total) if place(n, piece) is not None), total)
+            index = next((n for n in range(at, total) if place(n, piece)), total)
             lost.update(range(at, index))
             if index == total:
                 return {_norm(raw[n]) for n in lost}
             move(index, len(piece), number)
     lost.update(range(at, total))
     return {_norm(raw[n]) for n in lost}
+
+
+def lost_in_order(text: str, chunks: Sequence[Chunk], lines: Sequence[str]) -> list[str]:
+    """Those of ``lines`` that ``chunks`` skip, read in document order (:func:`_lines_lost_in_order`)."""
+    lost = _lines_lost_in_order(text, chunks)
+    return [line for line in lines if _norm(line) in lost]
 
 
 def missing_lines(text: str, chunks: Sequence[Chunk], *, digit_lines: bool = True) -> list[str]:
