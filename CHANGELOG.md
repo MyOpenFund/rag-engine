@@ -7,8 +7,8 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
 ### Fixed
 
 - **The coverage gate no longer refuses filings that lost nothing.** A line short of its count is
-  checked a second time by place, reading the chunks in document order, and is missing only when both
-  say so. The count alone refused 783 of 16,037 real 10-Ks, most of them whole: a paragraph repeated
+  checked a second time by place: the gate overrules the count when the chunks, read in document
+  order, skip no line. The count alone refused 783 of 16,037 real 10-Ks, most of them whole: a paragraph repeated
   inside a longer, windowed one, or two headings of the same words in a row.
 - **A paragraph the converter marked as a heading is no longer lost** (`section_points`,
   `demote_lost_headings=True`): its words past `context_max_tokens` were in no chunk, and ChunkNorris

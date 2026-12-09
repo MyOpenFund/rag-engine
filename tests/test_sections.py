@@ -493,3 +493,9 @@ def test_a_filing_that_loses_nothing_is_the_same_with_and_without_demotion():
 def test_demote_lost_headings_is_checked():
     with pytest.raises(TypeError, match="demote_lost_headings"):
         _run(demote_lost_headings="yes")
+
+
+def test_a_loss_within_max_missing_lines_does_not_demote():
+    markdown = _bylaws("### " + CUT)
+    result = _run(markdown, _tile(("EX-3", "exhibit", markdown)), options=PRODUCTION, max_missing_lines=1)
+    assert result.coverage["missing"] == 1 and "demoted_sections" not in result.coverage

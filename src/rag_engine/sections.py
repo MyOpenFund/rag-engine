@@ -168,6 +168,7 @@ def _chunk_section(
     tokenizer: SupportsEncode,
     digit_lines: bool,
     demote: bool,
+    allowed: int = 0,
 ) -> tuple[list[Chunk], list[str], bool]:
     """``(chunks, lost lines, whether headings were demoted)`` of one section.
 
@@ -175,12 +176,13 @@ def _chunk_section(
     context only, cut at ``context_max_tokens``, and drops one of more than ``max_chunk_word_count``
     words that has nothing under it: the words are lost. With ``demote``, the headings that lost
     words are read as the paragraphs they are and the section is chunked again, until nothing more
-    can be recovered. A section that loses nothing is chunked once, exactly as without ``demote``."""
+    can be recovered. A section that loses at most ``allowed`` lines is chunked once, exactly as without
+    ``demote``."""
     source, demoted = text, False
     while True:
         chunks = chunk_markdown(source, options=options, title=title, tokenizer=tokenizer)
         lost = missing_lines(text, chunks, digit_lines=digit_lines)
-        if not lost or not demote:
+        if len(lost) <= allowed or not demote:
             return chunks, lost, demoted
         # The lost lines of the text as it is now: a demoted line no longer has its marks.
         changed = _demote_headings(source, missing_lines(source, chunks, digit_lines=digit_lines))
@@ -230,7 +232,8 @@ def section_points(
     - ``demote_lost_headings`` (default True): a section that loses words of its headings (a
       paragraph the converter marked as a heading, too long for a context) is chunked again with
       those headings read as paragraphs; its name is then in ``coverage["demoted_sections"]``, a
-      key present only when there is one. A section that loses nothing is not touched, so the
+      key present only when there is one. A section that loses no more
+      than ``max_missing_lines`` lines is not touched, so the
       points of a filing that passed without this option are the same with it.
     - ``check_digit_lines`` (default True): lines of digits without a letter (a numeric table
       row, a page number) are checked too; False checks lines with a letter only. Rules and
@@ -297,6 +300,7 @@ def section_points(
             tokenizer=tokenizer,
             digit_lines=check_digit_lines,
             demote=demote_lost_headings,
+            allowed=max_missing_lines,
         )
         if was_demoted:
             demoted.append(section.name)

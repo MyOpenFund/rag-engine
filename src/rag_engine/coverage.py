@@ -40,8 +40,9 @@ Limits (the check can pass a lost line):
 windowed line (a window boundary splits that copy), or two headings of the same words one after the
 other (their chunks carry one and the same context). So a line short of its count is checked a second
 time, by place: :func:`_lines_lost_in_order` runs the chunks over the text in document order and says
-which lines they skip. A line is missing when both say so. The walk fails closed (chunks it cannot
-follow lose every line from there on), so it only ever clears a line it has placed.
+which lines they skip. The count is overruled only when the walk places every line of the text; it
+fails closed (chunks it cannot follow lose every line from there on). The walk ignores spaces and
+punctuation, so it does not see a word boundary that moved (``1,234 | 56`` against ``1,23 | 456``).
 """
 
 from __future__ import annotations
@@ -183,13 +184,22 @@ def _lines_lost_in_order(text: str, chunks: Sequence[Chunk]) -> set[str]:
 
     A cursor runs down the lines of the text; each line of the chunks moves it on when it is the
     line at the cursor, or the next window of it (one window per chunk, starting within or right
-    after the words held). A line of the text may be passed over only when it is a whole label of
-    the context of the chunk that comes next: that chunk is the first under the heading, so each
-    copy of a repeated heading answers for itself. A chunk line the text has had already (a table
-    head repeated on a later piece) does not move the cursor. Anything else is a loss: the lines up
-    to the next place that matches, or all that remain when none does.
+    after the words held). A line of the text may be passed over only when it is a heading, and a
+    whole label of the context of the chunk that comes next (a label answers for one heading per
+    chunk): that chunk is the first under the heading, so each copy of a repeated heading answers
+    for itself, and a plain line of a heading's words is not taken for it. A chunk line
+    the text has had already (a table head repeated on a later piece) does not move the
+    cursor. Anything else is a loss: the lines up to the next place that matches, or all that remain
+    when none does.
     """
-    raw = [line for line in text.splitlines() if _LETTER_OR_DIGIT.search(_fold(line))]
+    raw: list[str] = []
+    is_heading: list[bool] = []
+    below = [*text.splitlines()[1:], ""]
+    for line, under in zip(text.splitlines(), below):
+        if _LETTER_OR_DIGIT.search(_fold(line)):
+            raw.append(line)
+            # As ChunkNorris reads headings: marked with #, or underlined by a rule.
+            is_heading.append(line.strip().lstrip("- ").startswith("#") or under.startswith(("---", "===")))
     lines = [_squeeze(line) for line in raw]
     total = len(lines)
     lost: set[int] = set()
@@ -226,9 +236,14 @@ def _lines_lost_in_order(text: str, chunks: Sequence[Chunk]) -> set[str]:
                     move(at, max(ends), number)
                     continue
             index = at
-            while (end := place(index, piece)) is None and index < total and lines[index] in labels:
+            passed: set[str] = set()  # the headings passed over on the way
+            while (end := place(index, piece)) is None:
+                if offset or index >= total or not is_heading[index] or lines[index] not in labels - passed:
+                    break
+                passed.add(lines[index])
                 index += 1
             if end is not None:
+                labels -= passed
                 move(index, end, number)
                 continue
             if piece in had:
@@ -237,7 +252,7 @@ def _lines_lost_in_order(text: str, chunks: Sequence[Chunk]) -> set[str]:
             if at and not offset and number == window_chunk + 1 and lines[at - 1].endswith(piece):
                 continue
             index = next((n for n in range(at, total) if place(n, piece) is not None), total)
-            lost.update(n for n in range(at, index) if lines[n] not in labels or (n == at and offset))
+            lost.update(range(at, index))
             if index == total:
                 return {_norm(raw[n]) for n in lost}
             move(index, len(piece), number)
@@ -247,9 +262,9 @@ def _lines_lost_in_order(text: str, chunks: Sequence[Chunk]) -> set[str]:
 
 def missing_lines(text: str, chunks: Sequence[Chunk], *, digit_lines: bool = True) -> list[str]:
     """The distinct lines of ``text`` (:func:`checked_lines` with ``digit_lines``) that ``chunks``
-    hold fewer times than ``text`` has them and skip when read in document order
-    (:func:`_lines_lost_in_order`), in the order of the text. An empty list means every line is
-    held."""
+    hold fewer times than ``text`` has them, in the order of the text; none when the chunks, read
+    in document order, skip no line (:func:`_lines_lost_in_order`). An empty list means every line
+    is held."""
     seen = _seen_lines(chunks)
     seen_text = "\n".join(line for _, line in seen)
     source = "\n".join(_norm(line) for line in text.splitlines())
@@ -260,7 +275,10 @@ def missing_lines(text: str, chunks: Sequence[Chunk], *, digit_lines: bool = Tru
         held = _count(needle, seen_text)
         if held < wanted and held + _window_covers(needle, seen) < wanted:
             missing.append(line)
-    if missing:
-        lost = _lines_lost_in_order(text, chunks)
-        missing = [line for line in missing if _norm(line) in lost]
-    return missing
+    if not missing:
+        return missing
+    lost = _lines_lost_in_order(text, chunks)
+    if not lost:
+        return []
+    # The walk may name another line than the count (a lost line whose words stand elsewhere).
+    return [line for line in missing if _norm(line) in lost] or missing

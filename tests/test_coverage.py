@@ -370,3 +370,37 @@ def test_a_window_of_signs_only_does_not_break_the_chain():
     assert missing_lines(text, chunks[:2]) == [text.strip()]
     chunks[1] = _chunk(" ".join(words[12:15]) + " " + "\\_" * 40)  # the same, after its overlap
     assert missing_lines(text, chunks) == []
+
+
+# --- A line the count reports is not cleared by a heading of the same words ----------------------
+
+
+def test_a_plain_line_of_a_heading_words_is_not_taken_for_it():
+    text = "## Liquidity\n\nFirst.\n\nLiquidity\nSecond.\n"
+    chunks = [_chunk("First.", "T › Liquidity"), _chunk("Second.", "T › Liquidity")]
+    assert "Liquidity" in missing_lines(text, chunks)
+    assert missing_lines(text, [chunks[0], _chunk("Liquidity\nSecond.", "T › Liquidity")]) == []
+
+
+def test_a_row_of_a_heading_words_is_not_taken_for_it():
+    text = "## Total\n\n| Total |\n| 1 |\n"
+    assert missing_lines(text, [_chunk("| 1 |", "T › Total")]) != []
+
+
+def test_one_label_answers_for_one_heading_of_a_chunk():
+    text = "## Note\n\n## Note\n\nText.\n"
+    assert missing_lines(text, [_chunk("Text.", "T › Note")]) == ["## Note"]
+
+
+def test_a_loss_the_count_sees_on_another_line_is_reported():
+    """``Part II Item 7`` is lost; its words are two labels, so the count is short of one of those."""
+    text = "# Part II\n\nFirst.\n\n## Item 7\n\nSecond.\n\nPart II Item 7\n\nThird.\n"
+    chunks = [_chunk("First.", "T › Part II"), _chunk("Second.\n\nThird.", "T › Part II › Item 7")]
+    assert missing_lines(text, chunks) != []
+
+
+def test_a_prefix_paragraph_does_not_hide_a_lost_first_window():
+    prefix = " ".join(LONG.split()[:12])
+    text = prefix + "\n\n" + LONG + "\n"
+    assert missing_lines(text, [_chunk(prefix), *_windows((0, 12), (9, 21), (19, 30))]) == []
+    assert missing_lines(text, [_chunk("x"), *_windows((9, 21), (19, 30))]) != []
