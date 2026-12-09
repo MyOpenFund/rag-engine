@@ -2,7 +2,9 @@
 
 The points are the ones the MyOpenFund data-orchestrator wrote before this function existed:
 same ids, same payloads, same vectors for the same chunks (``tests/fixtures/golden/`` pins it).
-Ingesting a document again therefore overwrites its points in place.
+Ingesting a document again therefore overwrites in place the points whose id comes back; it
+never deletes, so points of an earlier ingestion beyond the new ones stay (see
+:func:`ingest_document`). :func:`rag_engine.spool.load_spool` removes them; this module does not.
 
 This module imports no document parser and no embedding backend at import time: the parsing
 libraries are imported by :func:`rag_engine.chunking.chunk_file` when a file is read.
@@ -72,7 +74,11 @@ def ingest_document(
 
     - id: ``point_id(doc_id, page, i)``, ``i`` being the 0-based position of the chunk and
       ``page`` the page it starts on (0 for a chunk without page). The ids depend on nothing
-      else, so a second ingestion of the same document overwrites its points;
+      else, so a second ingestion of the same document overwrites the points whose id comes
+      back. The function only upserts, it never deletes: a point of an earlier ingestion whose
+      id does not come back (fewer chunks now, or a chunk that starts on another page) stays,
+      stale, beside the new ones. :func:`rag_engine.spool.load_spool` removes such points
+      (:meth:`rag_engine.store.QdrantStore.delete_other_points`); this function does not;
     - payload: schema v2 (:mod:`rag_engine.schema`): ``doc_id``, the ``metadata`` as given,
       then ``filename`` (base name of ``path``), ``chunk_number`` (``i``), ``ingestion_date``,
       ``text``, ``page`` when the chunk has one, and, when the metadata holds a readable
@@ -83,7 +89,8 @@ def ingest_document(
 
     All the points of the document have been written when the function returns. A document
     with no chunk (an empty file, a scanned PDF read without OCR) is not an error: the result
-    is ``IngestResult(0, 0, True)``, and neither the embedder nor the store is called.
+    is ``IngestResult(0, 0, True)``, and neither the embedder nor the store is called: the
+    points an earlier ingestion wrote for ``doc_id`` are left as they were.
 
     **This function reads no settings and no environment variable.** Every option has a fixed
     default written in the signature; a caller that keeps its configuration in
