@@ -22,6 +22,7 @@ applicable.") is refused by the coverage gate, and the filing with it.
 from __future__ import annotations
 
 import datetime
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -79,7 +80,7 @@ class SectionPoints:
     - ``payloads``: the schema v2 payload plus ``section`` and ``section_kind``.
     - ``coverage``: ``lines`` (lines checked, over the kept sections), ``missing`` (lines held by
       no chunk, at most ``max_missing_lines`` per section), ``chunks``, ``skipped_sections`` and
-      ``empty_sections`` (names, in document order).
+      ``empty_sections`` (names, in document order); ``demoted_sections`` too when there is one.
     """
 
     ids: list[int]
@@ -137,6 +138,57 @@ def _check_tiling(markdown: str, sections: Sequence[Section], doc_id: str) -> li
     return ordered
 
 
+#: What makes ChunkNorris read a line as a heading: its marks, a list dash before them allowed.
+_HEADING_MARKS = re.compile(r"^(?:[\s-]*#+\s*)+")
+
+
+def _demote_headings(text: str, lost: Sequence[str]) -> str:
+    """``text`` with the headings among the ``lost`` lines turned into paragraphs, no word changed.
+
+    A ``#`` heading loses its marks; a line underlined by a rule (``---``, ``===``) gets a blank line
+    under it. Unchanged when no lost line is a heading."""
+    wanted = set(lost)
+    out = []
+    lines = text.split("\n")
+    for number, line in enumerate(lines):
+        if line.strip() not in wanted:
+            out.append(line)
+            continue
+        out.append(_HEADING_MARKS.sub("", line))
+        if number + 1 < len(lines) and lines[number + 1].startswith(("---", "===")):
+            out.append("")
+    return "\n".join(out)
+
+
+def _chunk_section(
+    text: str,
+    *,
+    options: ChunkingOptions,
+    title: str,
+    tokenizer: SupportsEncode,
+    digit_lines: bool,
+    demote: bool,
+) -> tuple[list[Chunk], list[str], bool]:
+    """``(chunks, lost lines, whether headings were demoted)`` of one section.
+
+    A converted filing may mark a whole paragraph as a heading. The chunker keeps a heading in the
+    context only, cut at ``context_max_tokens``, and drops one of more than ``max_chunk_word_count``
+    words that has nothing under it: the words are lost. With ``demote``, the headings that lost
+    words are read as the paragraphs they are and the section is chunked again, until nothing more
+    can be recovered. A section that loses nothing is chunked once, exactly as without ``demote``."""
+    source, demoted = text, False
+    while True:
+        chunks = chunk_markdown(source, options=options, title=title, tokenizer=tokenizer)
+        lost = missing_lines(text, chunks, digit_lines=digit_lines)
+        if not lost or not demote:
+            return chunks, lost, demoted
+        # The lost lines of the text as it is now: a demoted line no longer has its marks.
+        changed = _demote_headings(source, missing_lines(source, chunks, digit_lines=digit_lines))
+        if changed == source:
+            return chunks, lost, demoted
+        source, demoted = changed, True
+
+
 def section_points(
     markdown: str,
     sections: Sequence[Section],
@@ -153,6 +205,7 @@ def section_points(
     max_missing_lines: int = 0,
     check_digit_lines: bool = True,
     ingestion_date: str | None = None,
+    demote_lost_headings: bool = True,
 ) -> SectionPoints:
     """Chunk, check and embed one filing; return its points, or raise and embed nothing.
 
@@ -174,6 +227,11 @@ def section_points(
       Company filings need ``options`` with ``min_chunk_word_count=0``; under plain v2 a section
       of fewer than 15 words gives no chunk and is refused here, a section holding only a page
       number included (digit lines are checked by default).
+    - ``demote_lost_headings`` (default True): a section that loses words of its headings (a
+      paragraph the converter marked as a heading, too long for a context) is chunked again with
+      those headings read as paragraphs; its name is then in ``coverage["demoted_sections"]``, a
+      key present only when there is one. A section that loses nothing is not touched, so the
+      points of a filing that passed without this option are the same with it.
     - ``check_digit_lines`` (default True): lines of digits without a letter (a numeric table
       row, a page number) are checked too; False checks lines with a letter only. Rules and
       blank lines are never checked.
@@ -205,6 +263,10 @@ def section_points(
         raise TypeError(
             f"check_digit_lines must be True or False, got {check_digit_lines!r} (document {doc_id!r})"
         )
+    if not isinstance(demote_lost_headings, bool):
+        raise TypeError(
+            f"demote_lost_headings must be True or False, got {demote_lost_headings!r} (document {doc_id!r})"
+        )
     if ingestion_date is not None and (not isinstance(ingestion_date, str) or not ingestion_date.strip()):
         raise ValueError(
             f"ingestion_date must be a non-blank ISO 8601 string or None, got {ingestion_date!r}"
@@ -218,6 +280,7 @@ def section_points(
     kept: list[tuple[Section, Chunk]] = []
     skipped: list[str] = []
     empty: list[str] = []
+    demoted: list[str] = []
     lines = missing = 0
     for section in ordered:
         if skip_section(section):
@@ -227,8 +290,16 @@ def section_points(
         if not text.strip():
             empty.append(section.name)
             continue
-        chunks = chunk_markdown(text, options=options, title=title, tokenizer=tokenizer)
-        lost = missing_lines(text, chunks, digit_lines=check_digit_lines)
+        chunks, lost, was_demoted = _chunk_section(
+            text,
+            options=options,
+            title=title,
+            tokenizer=tokenizer,
+            digit_lines=check_digit_lines,
+            demote=demote_lost_headings,
+        )
+        if was_demoted:
+            demoted.append(section.name)
         if len(lost) > max_missing_lines:
             raise CoverageError(lost, section=section.name, doc_id=doc_id)
         lines += len(checked_lines(text, digit_lines=check_digit_lines))
@@ -287,5 +358,6 @@ def section_points(
             "chunks": len(kept),
             "skipped_sections": skipped,
             "empty_sections": empty,
+            **({"demoted_sections": demoted} if demoted else {}),
         },
     )

@@ -296,3 +296,77 @@ def test_real_long_paragraph_opening_with_the_title_is_covered():
     chunks = chunk_markdown(text, options=PRODUCTION, title="Acme Corp", tokenizer=WordTokenizer())
     assert len(chunks) >= 2
     assert missing_lines(text, chunks) == []
+
+
+# --- The second check, by place -----------------------------------------------------------------
+#
+# The four shapes the count alone refused on 783 of 16,037 real 10-Ks (2026-12-09), nothing being
+# lost, each beside the loss of the same shape, which must still be refused.
+
+
+def test_a_paragraph_repeated_inside_a_longer_windowed_line_is_covered():
+    """A page break repeats a paragraph inside a merged one; a window boundary splits that copy."""
+    inner = " ".join(LONG.split()[8:16])
+    text = LONG + "\n\n" + inner + "\n"
+    windows = _windows((0, 12), (9, 21), (19, 30))
+    assert missing_lines(text, [*windows, _chunk(inner)]) == []
+    assert missing_lines(text, windows) == [inner]
+    assert missing_lines(text, [*windows[:2], _chunk(inner)]) == [LONG]
+
+
+def test_a_heading_repeated_under_one_context_run_is_covered():
+    """Two sections of the same title in a row: one run of contexts, each heading with its chunk."""
+    text = "## PRICE RANGE\n\nFirst table.\n\n## PRICE RANGE\n\nSecond table.\n"
+    chunks = [_chunk("First table.", "T › PRICE RANGE"), _chunk("Second table.", "T › PRICE RANGE")]
+    assert missing_lines(text, chunks) == []
+    assert missing_lines(text, chunks[:1]) == ["## PRICE RANGE", "Second table."]
+
+
+def test_a_repeated_heading_whose_second_copy_is_nowhere_is_reported():
+    text = "## PRICE RANGE\n\nFirst table.\n\nOther text.\n\n## PRICE RANGE\n\nSecond table.\n"
+    chunks = [_chunk("First table.\n\nOther text.", "T › PRICE RANGE"), _chunk("Second table.", "T › Other")]
+    assert missing_lines(text, chunks) == ["## PRICE RANGE"]
+
+
+def test_a_heading_cut_in_its_context_is_reported():
+    chunks = [_chunk("The body.", "T › (b) At an annual meeting of the stockholders only")]
+    heading = "### (b) At an annual meeting of the stockholders only such business shall be conducted"
+    assert missing_lines(heading + "\n\nThe body.\n", chunks) == [heading]
+
+
+def test_a_table_head_repeated_on_later_pieces_does_not_lose_the_place():
+    inner = " ".join(LONG.split()[8:16])
+    text = LONG + "\n" + inner + "\n| Year | Total |\n| 2024 | 1 |\n| 2025 | 2 |\n"
+    windows = _windows((0, 12), (9, 21), (19, 30))
+    chunks = [*windows, _chunk(inner + "\n| Year | Total |\n| 2024 | 1 |")]
+    assert missing_lines(text, [*chunks, _chunk("| Year | Total |\n| 2025 | 2 |")]) == []
+    assert missing_lines(text, [*chunks, _chunk("| Year | Total |")]) == ["| 2025 | 2 |"]
+
+
+def test_a_last_window_that_adds_only_a_pipe_does_not_lose_the_place():
+    inner = " ".join(LONG.split()[8:16])
+    text = "| " + LONG + " |\n" + inner + "\n"
+    chunks = [*_windows((0, 12), (9, 21), (19, 30)), _chunk("word28 word29 |"), _chunk(inner)]
+    assert missing_lines(text, chunks) == []
+
+
+def test_a_word_cut_by_characters_is_covered():
+    inner = " ".join(LONG.split()[8:16])
+    text = "abcdefghijkl " + LONG + "\n" + inner + "\n"
+    words = LONG.split()
+    chunks = [_chunk("abcdef"), _chunk("ghijkl " + " ".join(words[:12]))]
+    chunks += [_chunk(" ".join(words[a:b])) for a, b in ((9, 21), (19, 30))]
+    # The long line is short of its count by words; the walk puts the two halves end to end.
+    assert missing_lines(text, [*chunks, _chunk(inner)]) == []
+    assert missing_lines(text, [chunks[0], *chunks[2:], _chunk(inner)]) != []
+
+
+def test_a_window_of_signs_only_does_not_break_the_chain():
+    """A signature line of underscores longer than the cap is cut in windows of its own."""
+    words = LONG.split()
+    text = " ".join([*words[:15], "\\_" * 40, *words[15:]]) + "\n"
+    chunks = [_chunk(" ".join(words[:15])), _chunk("\\_" * 40), _chunk(" ".join(words[15:]))]
+    assert missing_lines(text, chunks) == []
+    assert missing_lines(text, chunks[:2]) == [text.strip()]
+    chunks[1] = _chunk(" ".join(words[12:15]) + " " + "\\_" * 40)  # the same, after its overlap
+    assert missing_lines(text, chunks) == []
