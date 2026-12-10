@@ -28,7 +28,7 @@ pip install "myopenfund-rag-engine[graph]"     # diversity selection of the hybr
 
 | Install | Adds | For |
 |---|---|---|
-| `myopenfund-rag-engine` | `qdrant-client` (1.10 or later), `numpy` | settings, payload schema, point ids, the Qdrant store (collections, indexes, writes), search, the evaluation harness and the `rag-engine` command |
+| `myopenfund-rag-engine` | `qdrant-client` (1.11.3 or later), `numpy` | settings, payload schema, point ids, the Qdrant store (collections, indexes, writes), search, the evaluation harness and the `rag-engine` command |
 | `myopenfund-rag-engine[torch]` | `sentence-transformers` 6.x | PyTorch embedding backend |
 | `myopenfund-rag-engine[onnx]` | `fastembed` 0.9.x (ONNX runtime), `huggingface_hub` (0.20 or later) | ONNX embedding backend, without PyTorch: for a service that embeds search queries |
 | `myopenfund-rag-engine[ingest]` | `chunknorris`, `markitdown[pptx]`, `psutil` | document parsing and chunking |
@@ -501,7 +501,7 @@ With one bound only, the conditions on the other bound are left out. The overlap
 
 **RAM or disk.** A hybrid collection is created on disk by default: the vectors, their index and the payload indexes take little RAM while nobody searches. On a machine with RAM to spare (about 1 KB per point of a 768-d model) and many searches, keep them in memory: `CollectionLayout(quantization_always_ram=True, hnsw_on_disk=False, payload_indexes_on_disk=False)`, passed to both `ensure_collection` and `ensure_payload_indexes`. The vectors and index of an existing collection move either way without writing a point again, with Qdrant's `update_collection` (`quantization_config`, `hnsw_config`); a payload index moves when it is deleted and created again.
 
-**Versions.** Search uses Qdrant's query API: qdrant-client 1.10 or later, and a Qdrant server 1.10 or later.
+**Versions.** Search uses Qdrant's query API: qdrant-client 1.11.3 or later, and a Qdrant server 1.10 or later. A hybrid collection, whose payload indexes are on disk by default, is tested on a server 1.20.
 
 ## Evaluating search quality
 

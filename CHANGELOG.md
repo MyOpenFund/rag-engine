@@ -15,6 +15,7 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
   moving the vectors of a live collection between RAM and disk does not lock its readers out.
 - The coverage check counts with a plain search in place of a regular expression: same counts, and
   about four times faster on long filings.
+- `qdrant-client` 1.11.3 or later (was 1.10), for the payload indexes on disk.
 
 ### Added
 

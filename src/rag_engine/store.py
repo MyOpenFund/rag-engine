@@ -321,7 +321,7 @@ def _index_schema(kind: models.PayloadSchemaType, *, on_disk: bool, tenant: bool
         settings["is_tenant"] = True
     if not settings:
         return kind
-    # Looked up by name when it is needed: an older qdrant-client lacks some of these classes.
+    # qdrant-client 1.11.3, the oldest accepted, puts every kind on disk but geo, text and bool.
     return getattr(models, f"{kind.value.capitalize()}IndexParams")(type=kind.value, **settings)
 
 
