@@ -44,9 +44,13 @@ def test_single_layout_unchanged(store, monkeypatch):
 def test_layout_defaults_and_validation():
     layout = CollectionLayout()
     assert (layout.dense, layout.sparse) == ("dense", "bm25")
-    assert (layout.quantization, layout.quantization_always_ram) == ("int8", True)
+    assert (layout.quantization, layout.quantization_always_ram) == ("int8", False)
     assert (layout.vectors_on_disk, layout.payload_on_disk) == (True, True)
+    assert (layout.hnsw_on_disk, layout.payload_indexes_on_disk, layout.tenant_field) == (True, True, None)
     assert CollectionLayout(quantization=None).quantization is None
+    for field in ("", 3):
+        with pytest.raises(ValueError, match="tenant_field"):
+            CollectionLayout(tenant_field=field)
     with pytest.raises(ValueError, match="int8"):
         CollectionLayout(quantization="int4")
     with pytest.raises(ValueError):
@@ -73,7 +77,9 @@ def test_hybrid_layout_sends_quantisation_and_on_disk_payload(store, monkeypatch
     monkeypatch.setattr(store, "_read_collection", lambda name: None)
     store.ensure_collection("hy", DIM, layout=CollectionLayout())
     store.ensure_collection(
-        "off", DIM, layout=CollectionLayout(payload_on_disk=False, quantization_always_ram=False)
+        "off",
+        DIM,
+        layout=CollectionLayout(payload_on_disk=False, quantization_always_ram=True, hnsw_on_disk=False),
     )
     store.ensure_collection("none", DIM, layout=CollectionLayout(quantization=None))
     assert calls[0]["sparse_vectors_config"] == {
@@ -83,10 +89,12 @@ def test_hybrid_layout_sends_quantisation_and_on_disk_payload(store, monkeypatch
     }
     assert calls[0]["on_disk_payload"] is True
     assert calls[0]["quantization_config"] == models.ScalarQuantization(
-        scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, always_ram=True)
+        scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, always_ram=False)
     )
+    assert calls[0]["hnsw_config"] == models.HnswConfigDiff(on_disk=True)
     assert calls[1]["on_disk_payload"] is False
-    assert calls[1]["quantization_config"].scalar.always_ram is False
+    assert calls[1]["quantization_config"].scalar.always_ram is True
+    assert calls[1]["hnsw_config"] == models.HnswConfigDiff(on_disk=False)
     assert "quantization_config" not in calls[2]
 
 
@@ -224,8 +232,6 @@ def test_check_compares_what_the_server_reports(store, monkeypatch):
     _reported(store, monkeypatch, "hy", quantization=_int8(), payload=True, sparse_on_disk=True)
     store.check_collection("hy", DIM, layout=layout)  # all reported and equal
     for kwargs, match in [
-        ({"quantization": models.ScalarQuantization(scalar=models.ScalarQuantizationConfig(
-            type=models.ScalarType.INT8, always_ram=False))}, "always_ram"),
         ({"quantization": models.BinaryQuantization(binary=models.BinaryQuantizationConfig())},
          "scalar int8"),
         ({"payload": False}, "on_disk_payload"),
@@ -239,6 +245,21 @@ def test_check_compares_what_the_server_reports(store, monkeypatch):
     _reported(store, monkeypatch, "hy", quantization=_int8())
     with pytest.raises(CollectionMismatchError, match="expected none"):
         store.check_collection("hy", DIM, layout=CollectionLayout(quantization=None))
+
+
+@pytest.mark.parametrize("found", [True, False, None])
+@pytest.mark.parametrize("wanted", [True, False])
+def test_check_does_not_compare_where_the_quantised_vectors_and_the_index_live(
+    store, monkeypatch, found, wanted
+):
+    store.ensure_collection("hy", DIM, layout=CollectionLayout())
+    layout = CollectionLayout(quantization_always_ram=wanted, hnsw_on_disk=wanted)
+    _reported(store, monkeypatch, "hy", quantization=_int8(found), payload=True)
+    store._read_collection("hy").config.hnsw_config = models.HnswConfig(
+        m=16, ef_construct=100, full_scan_threshold=10000, on_disk=found
+    )
+    store.check_collection("hy", DIM, layout=layout)
+    store.ensure_collection("hy", DIM, layout=layout)
 
 
 def test_check_passes_when_the_server_reports_nothing(store):

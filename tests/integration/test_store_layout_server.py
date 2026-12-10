@@ -48,7 +48,8 @@ def test_create_check_and_ensure_twice(store):
     store.ensure_collection(name, DIM, layout=LAYOUT)
     config = store.client.get_collection(name).config
     assert config.quantization_config.scalar.type == models.ScalarType.INT8
-    assert config.quantization_config.scalar.always_ram is True
+    assert config.quantization_config.scalar.always_ram is False
+    assert config.hnsw_config.on_disk is True
     assert config.params.on_disk_payload is True
     assert config.params.vectors["dense"].on_disk is True
     assert config.params.sparse_vectors["bm25"].modifier == models.Modifier.IDF
@@ -65,6 +66,42 @@ def test_company_indexes_are_idempotent(store):
     assert {field: schema[field].data_type.value for field in schema} == dict(COMPANY_INDEXES)
     assert schema["doc_id"].data_type == models.PayloadSchemaType.KEYWORD
     assert schema["date"].data_type == models.PayloadSchemaType.DATETIME
+
+
+def test_indexes_follow_the_layout_and_the_tenant_filters(store):
+    name = store.new_name()
+    layout = CollectionLayout(tenant_field="entity_value")
+    store.ensure_collection(name, DIM, layout=layout)
+    store.ensure_payload_indexes(name, COMPANY_INDEXES, layout=layout)
+    schema = store.client.get_collection(name).payload_schema
+    assert {field: schema[field].data_type.value for field in schema} == dict(COMPANY_INDEXES)
+    assert all(schema[field].params.on_disk for field in schema)
+    assert [field for field in schema if getattr(schema[field].params, "is_tenant", None)] == ["entity_value"]
+    assert store.ensure_payload_indexes(name, COMPANY_INDEXES) == []  # an existing index is left alone
+    points = [
+        models.PointStruct(id=i, vector={"dense": [0.1] * DIM}, payload={"entity_value": f"c{i}"})
+        for i in range(2)
+    ]
+    store.upsert(name, points)
+    only = models.Filter(
+        must=[models.FieldCondition(key="entity_value", match=models.MatchValue(value="c1"))]
+    )
+    assert store.client.count(name, count_filter=only, exact=True).count == 1
+
+
+def test_moving_a_live_collection_to_ram_locks_no_reader_out(store):
+    name = store.new_name()
+    store.ensure_collection(name, DIM, layout=LAYOUT)
+    store.client.update_collection(
+        name,
+        hnsw_config=models.HnswConfigDiff(on_disk=False),
+        quantization_config=models.ScalarQuantization(
+            scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, always_ram=True)
+        ),
+    )
+    config = store.client.get_collection(name).config
+    assert (config.quantization_config.scalar.always_ram, config.hnsw_config.on_disk) == (True, False)
+    store.check_collection(name, DIM, layout=LAYOUT)
 
 
 def test_named_vector_upsert(store):

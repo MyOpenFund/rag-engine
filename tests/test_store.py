@@ -27,6 +27,8 @@ from rag_engine.config import Settings
 from rag_engine.errors import RagEngineError
 from rag_engine.schema import PAYLOAD_INDEXES, RESERVED_KEYS, date_fields, date_interval_fields
 from rag_engine.store import (
+    COMPANY_INDEXES,
+    CollectionLayout,
     CollectionMismatchError,
     CollectionNotFoundError,
     DateFieldsError,
@@ -1282,7 +1284,8 @@ class IndexClient:
         self.calls.append(("create_payload_index", collection_name, field_name, field_schema, wait))
         if self._create is not None and self._fail_on in (None, field_name):
             raise self._create
-        self.schema[field_name] = index_info(getattr(field_schema, "value", field_schema))
+        kind = getattr(field_schema, "type", field_schema)  # index parameters, or a bare kind
+        self.schema[field_name] = index_info(getattr(kind, "value", kind))
 
 
 def index_store(*args, **script) -> tuple[QdrantStore, IndexClient]:
@@ -1312,6 +1315,43 @@ def test_indexes_missing_are_all_created_and_waited_for():
     assert client.created() == [
         ("c", field, models.PayloadSchemaType(kind), True) for field, kind in PAYLOAD_INDEXES
     ]
+
+
+def test_indexes_follow_the_placement_of_the_layout():
+    store, client = index_store({"doc_id": "keyword"})
+    layout = CollectionLayout(tenant_field="entity_value")
+    assert "doc_id" not in store.ensure_payload_indexes("c", COMPANY_INDEXES, layout=layout)
+    sent = {call[1]: call[2] for call in client.created()}
+    assert set(sent) == {field for field, _kind in COMPANY_INDEXES} - {"doc_id"}
+    assert sent["entity_value"] == models.KeywordIndexParams(type="keyword", is_tenant=True, on_disk=True)
+    assert sent["section"] == models.KeywordIndexParams(type="keyword", on_disk=True)
+    assert sent["year"] == models.IntegerIndexParams(type="integer", on_disk=True)
+    assert sent["date"] == models.DatetimeIndexParams(type="datetime", on_disk=True)
+
+
+@pytest.mark.parametrize("kind", list(models.PayloadSchemaType))
+def test_every_kind_of_index_can_be_on_disk(kind):
+    store, client = index_store()
+    store.ensure_payload_indexes("c", [("f", kind)], layout=CollectionLayout())
+    (call,) = client.created()
+    assert (call[2].type.value, call[2].on_disk) == (kind.value, True)
+
+
+def test_indexes_in_ram_are_sent_as_bare_kinds():
+    store, client = index_store()
+    layout = CollectionLayout(payload_indexes_on_disk=False, tenant_field="entity_value")
+    store.ensure_payload_indexes("c", COMPANY_INDEXES, layout=layout)
+    sent = {call[1]: call[2] for call in client.created()}
+    assert sent.pop("entity_value") == models.KeywordIndexParams(type="keyword", is_tenant=True)
+    assert sent == {f: models.PayloadSchemaType(k) for f, k in COMPANY_INDEXES if f != "entity_value"}
+
+
+@pytest.mark.parametrize("field", ["year", "absent"])
+def test_a_tenant_that_is_no_keyword_index_is_refused_before_any_request(field):
+    store, client = index_store()
+    with pytest.raises(ValueError, match="tenant_field"):
+        store.ensure_payload_indexes("c", COMPANY_INDEXES, layout=CollectionLayout(tenant_field=field))
+    assert client.calls == []
 
 
 def test_indexes_second_call_creates_nothing():

@@ -4,6 +4,24 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
 
 ## Unreleased
 
+### Changed
+
+- **A hybrid collection is created on disk by default**: the quantised vectors
+  (`CollectionLayout.quantization_always_ram`, now `False`), the dense index (`hnsw_on_disk`, new)
+  and the payload indexes (`payload_indexes_on_disk`, new) no longer stay in RAM. On 628,692 points
+  of 10-Ks, a whole Qdrant server went from 0.85 to 0.33 GB. For the former placement:
+  `CollectionLayout(quantization_always_ram=True, hnsw_on_disk=False, payload_indexes_on_disk=False)`.
+- **`check_collection` and `ensure_collection` no longer compare `quantization_always_ram`**, so
+  moving the vectors of a live collection between RAM and disk does not lock its readers out.
+- The coverage check counts with a plain search in place of a regular expression: same counts, and
+  about four times faster on long filings.
+
+### Added
+
+- `QdrantStore.ensure_payload_indexes(..., layout=)`: the indexes it creates follow the layout's
+  `payload_indexes_on_disk` and `tenant_field` (new: the field by which most searches filter, whose
+  points Qdrant stores together). Without `layout`, unchanged.
+
 ### Fixed
 
 - **The coverage gate no longer refuses filings that lost nothing.** A line short of its count is
@@ -16,15 +34,12 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
   filing. Its section is chunked again with that heading read as a paragraph, and named in
   `coverage["demoted_sections"]`.
 
-### Changed
-
-- The coverage check counts with a plain search in place of a regular expression: same counts, and
-  about four times faster on long filings.
-
 ### Compatibility
 
 The points of a filing that passed the gate are unchanged (ids, texts, contexts, coverage): no
 re-ingestion. Both fixes act only on a section the gate would have refused.
+Existing collections keep working and keep their placement: the new defaults apply to a collection,
+or a payload index, being created.
 
 ## 0.3.1 — 2026-12-03
 
