@@ -223,6 +223,8 @@ def _lines_lost_in_order(text: str, chunks: Sequence[Chunk]) -> set[str]:
         if number == window_chunk + 1 and not _LETTER_OR_DIGIT.search(_fold(chunk.text)):
             window_chunk = number  # a window of signs only (a signature line): the next one follows on
         labels = {_squeeze(label) for label in (chunk.context or "").split(_CONTEXT_SEPARATOR)}
+        # A heading the chunk holds in its own text is held there: no label answers for it.
+        labels -= {_squeeze(line) for line in chunk.text.splitlines() if line.lstrip("- ").startswith("#")}
         for chunk_line in chunk.text.splitlines():
             piece = _squeeze(chunk_line)
             if not piece:

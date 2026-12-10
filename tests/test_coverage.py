@@ -413,3 +413,11 @@ def test_a_paragraph_that_opens_with_its_heading_words_is_not_the_heading(openin
     chunks = [_chunk("A.", "T › Heading"), _chunk("B.", "T › Heading")]
     assert missing_lines(text, [*chunks, _chunk(f"{opening}\nshare grants.", "T › Restricted Shares")]) == []
     assert missing_lines(text, [*chunks, _chunk("share grants.", "T › Restricted Shares")]) != []
+
+
+def test_a_heading_in_the_text_of_its_chunk_does_not_spend_a_label():
+    """A signature page: the registrant's name as the title, as a heading, then as a line (lost)."""
+    text = "# Contoso\n\nBody.\n\n## Contoso\n\nContoso\nBy: Jane Doe\n"
+    body = _chunk("Body.", "Contoso")
+    assert missing_lines(text, [body, _chunk("## Contoso\n\nContoso\nBy: Jane Doe", "Contoso")]) == []
+    assert missing_lines(text, [body, _chunk("## Contoso\n\nBy: Jane Doe", "Contoso")]) != []
