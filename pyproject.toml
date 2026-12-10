@@ -24,8 +24,8 @@ classifiers = [
 ]
 # qdrant-client 1.10.0 is the first release with QdrantClient.query_points (the query API), which
 # the search uses. The store also needs collection_exists (1.8.0) to tell "the collection is
-# absent" from a failure.
-dependencies = ["qdrant-client>=1.10", "numpy"]
+# absent" from a failure, and 1.11.3 for the on-disk payload indexes of a hybrid collection.
+dependencies = ["qdrant-client>=1.11.3", "numpy"]
 
 [project.optional-dependencies]
 # fastembed is bounded to the minor version the parity test passed on (0.9.1). The onnx backend

@@ -404,7 +404,7 @@ def pyproject():
 def test_qdrant_client_has_a_lower_bound(pyproject):
     # 1.10.0 is the first release with QdrantClient.query_points, which the search calls
     # (collection_exists, which the store calls, came with 1.8.0).
-    assert "qdrant-client>=1.10" in pyproject["project"]["dependencies"]
+    assert "qdrant-client>=1.11.3" in pyproject["project"]["dependencies"]
 
 
 def test_the_onnx_extra_declares_what_the_backend_imports(pyproject):

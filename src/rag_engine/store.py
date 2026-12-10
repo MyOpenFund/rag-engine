@@ -87,19 +87,36 @@ class CollectionLayout:
 
     ``dense`` and ``sparse`` are the vector names (``sparse=None``: no sparse vector). The
     sparse vector uses the IDF modifier. ``quantization`` is ``None`` or ``"int8"`` (scalar
-    quantisation, kept in RAM when ``quantization_always_ram``); any other value is a
-    ``ValueError``. ``vectors_on_disk``, ``payload_on_disk`` and ``sparse_index_on_disk`` choose where the
-    dense vectors, the payload and the sparse index are stored. Without a layout (:data:`SINGLE`)
-    a collection has one unnamed vector.
+    quantisation); any other value is a ``ValueError``. Without a layout (:data:`SINGLE`) a
+    collection has one unnamed vector.
+
+    The other fields choose between RAM and disk. **By default everything is on disk**, so a
+    collection holds little RAM while nobody searches it; the operating system caches what
+    searches read. For the fastest search on a machine with the RAM for it (about 1 KB per point
+    of a 768-d model), pass ``quantization_always_ram=True, hnsw_on_disk=False,
+    payload_indexes_on_disk=False``.
+
+    * ``vectors_on_disk``, ``payload_on_disk``, ``sparse_index_on_disk``: the dense vectors, the
+      payload and the sparse index. An existing collection that differs is refused.
+    * ``quantization_always_ram`` (the quantised vectors stay in RAM) and ``hnsw_on_disk`` (the
+      dense index) apply to a collection **being created** and are not compared with an existing
+      one: both can be changed on a live collection (Qdrant's ``update_collection``), and a reader
+      need not know them.
+    * ``payload_indexes_on_disk`` and ``tenant_field`` (a keyword field by which most searches
+      filter, whose points Qdrant then stores together) apply to the payload indexes **being
+      created** by :meth:`QdrantStore.ensure_payload_indexes`.
     """
 
     dense: str = "dense"
     sparse: str | None = "bm25"
     quantization: str | None = "int8"
-    quantization_always_ram: bool = True
+    quantization_always_ram: bool = False
     vectors_on_disk: bool = True
     payload_on_disk: bool = True
     sparse_index_on_disk: bool = True
+    hnsw_on_disk: bool = True
+    payload_indexes_on_disk: bool = True
+    tenant_field: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.dense, str) or not self.dense:
@@ -110,6 +127,10 @@ class CollectionLayout:
             raise ValueError(f"dense and sparse vectors cannot share the name {self.dense!r}")
         if self.quantization not in (None, "int8"):
             raise ValueError(f"quantization must be None or 'int8', got {self.quantization!r}")
+        if self.tenant_field is not None and (
+            not isinstance(self.tenant_field, str) or not self.tenant_field
+        ):
+            raise ValueError(f"tenant_field must be None or a field name, got {self.tenant_field!r}")
 
 
 class StoreError(RagEngineError):
@@ -289,6 +310,19 @@ def _index_kinds(indexes: Iterable[Any]) -> list[tuple[str, models.PayloadSchema
                 f"unknown kind of payload index for field {field!r}: {kind!r} (one of: {kinds})"
             ) from None
     return wanted
+
+
+def _index_schema(kind: models.PayloadSchemaType, *, on_disk: bool, tenant: bool) -> Any:
+    """The ``field_schema`` of a payload index: the bare kind unless a setting departs from it."""
+    settings: dict[str, bool] = {}
+    if on_disk:
+        settings["on_disk"] = True
+    if tenant:
+        settings["is_tenant"] = True
+    if not settings:
+        return kind
+    # qdrant-client 1.11.3, the oldest accepted, puts every kind on disk but geo, text and bool.
+    return getattr(models, f"{kind.value.capitalize()}IndexParams")(type=kind.value, **settings)
 
 
 def _port(value: object) -> int:
@@ -531,10 +565,10 @@ class QdrantStore:
         With a ``layout`` (:class:`CollectionLayout`) the collection must instead have the named
         dense vector (size ``dim``, cosine, placed as the layout says) and, when the layout has
         one, the named sparse vector (IDF modifier); the quantisation, ``on_disk_payload`` and sparse
-        index placement are compared too; only a store built by :meth:`local` tolerates the absence
-        of one (qdrant-client's local mode keeps no quantisation nor ``on_disk_payload``; the
-        sparse index placement it keeps is compared). A single-vector
-        collection is then a mismatch, as is a hybrid one checked without a layout.
+        index placement are compared too (not ``quantization_always_ram`` nor ``hnsw_on_disk``); only a
+        store built by :meth:`local` tolerates the absence of one (qdrant-client's local mode keeps no
+        quantisation nor ``on_disk_payload``; the sparse index placement it keeps is compared). A
+        single-vector collection is then a mismatch, as is a hybrid one checked without a layout.
 
         ``dim`` must be an integer >= 1, else ``ValueError``, raised before any request.
         """
@@ -666,7 +700,13 @@ class QdrantStore:
             raise
         return len(batch)
 
-    def ensure_payload_indexes(self, collection: str, indexes: Iterable[Any] | None = None) -> list[str]:
+    def ensure_payload_indexes(
+        self,
+        collection: str,
+        indexes: Iterable[Any] | None = None,
+        *,
+        layout: CollectionLayout | None = None,
+    ) -> list[str]:
         """Create the payload indexes ``collection`` does not have yet; returns the fields created now.
 
         ``indexes`` is a list of ``(field, kind)`` pairs, ``kind`` being the name of a Qdrant
@@ -674,6 +714,11 @@ class QdrantStore:
         ``models.PayloadSchemaType``; it defaults to :data:`rag_engine.schema.PAYLOAD_INDEXES`.
         A list that is not made of such pairs, or that names a field twice, is a
         ``ValueError`` raised before anything is sent.
+
+        ``layout`` says where the indexes created now live: on disk when its
+        ``payload_indexes_on_disk``, and that of its ``tenant_field`` as Qdrant's tenant index. A
+        ``tenant_field`` that is not a keyword field of ``indexes`` is a ``ValueError``. Without a
+        layout they are in RAM, with no tenant.
 
         * A field without an index: the index is created, and the call waits until Qdrant
           has built it (``wait=True``), so it is usable when the method returns. The field is
@@ -717,6 +762,10 @@ class QdrantStore:
         is built.
         """
         wanted = _index_kinds(PAYLOAD_INDEXES if indexes is None else indexes)
+        tenant = None if layout is None else layout.tenant_field
+        if tenant is not None and (tenant, models.PayloadSchemaType.KEYWORD) not in wanted:
+            raise ValueError(f"tenant_field {tenant!r} is not a keyword field of the payload indexes")
+        on_disk = layout is not None and layout.payload_indexes_on_disk
         try:
             existing = self._client.get_collection(collection_name=collection).payload_schema or {}
         except Exception as exc:
@@ -747,7 +796,10 @@ class QdrantStore:
             )
             try:
                 self._client.create_payload_index(
-                    collection_name=collection, field_name=field, field_schema=kind, wait=True
+                    collection_name=collection,
+                    field_name=field,
+                    field_schema=_index_schema(kind, on_disk=on_disk, tenant=field == tenant),
+                    wait=True,
                 )
             except Exception as exc:
                 _raise_auth(exc)
@@ -1158,6 +1210,7 @@ def _layout_arguments(name: str, dim: int, layout: CollectionLayout) -> dict[str
             layout.dense: models.VectorParams(size=dim, distance=DISTANCE, on_disk=layout.vectors_on_disk)
         },
         "on_disk_payload": layout.payload_on_disk,
+        "hnsw_config": models.HnswConfigDiff(on_disk=layout.hnsw_on_disk),
     }
     if layout.sparse is not None:
         arguments["sparse_vectors_config"] = {
@@ -1183,7 +1236,9 @@ def _check_hybrid(
     A real server reports every setting, so an absent one is the default (off): a collection
     without quantisation is a mismatch when the layout asks for it. With ``local`` (qdrant-client's
     local mode, which stores no quantisation nor ``on_disk_payload``) an absent setting is not
-    compared; one it reports (the sparse index placement) is.
+    compared; one it reports (the sparse index placement) is. ``always_ram`` of the quantisation
+    and the HNSW placement are never compared: they change the speed of a search and the RAM it
+    takes, can be changed on a live collection, and a reader has no reason to know them.
     """
     expected = f"expected the named dense vector {layout.dense!r} ({dim}-d, {DISTANCE.value} distance)"
     if layout.sparse is not None:
@@ -1251,11 +1306,6 @@ def _check_hybrid(
     if scalar is None or scalar.type != models.ScalarType.INT8:
         raise CollectionMismatchError(
             f"collection {name!r}: {expected}, found a quantisation that is not scalar int8"
-        )
-    if bool(scalar.always_ram) != layout.quantization_always_ram:
-        raise CollectionMismatchError(
-            f"collection {name!r}: {expected}, found quantisation always_ram={bool(scalar.always_ram)}, "
-            f"expected {layout.quantization_always_ram}"
         )
 
 

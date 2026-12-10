@@ -28,7 +28,7 @@ pip install "myopenfund-rag-engine[graph]"     # diversity selection of the hybr
 
 | Install | Adds | For |
 |---|---|---|
-| `myopenfund-rag-engine` | `qdrant-client` (1.10 or later), `numpy` | settings, payload schema, point ids, the Qdrant store (collections, indexes, writes), search, the evaluation harness and the `rag-engine` command |
+| `myopenfund-rag-engine` | `qdrant-client` (1.11.3 or later), `numpy` | settings, payload schema, point ids, the Qdrant store (collections, indexes, writes), search, the evaluation harness and the `rag-engine` command |
 | `myopenfund-rag-engine[torch]` | `sentence-transformers` 6.x | PyTorch embedding backend |
 | `myopenfund-rag-engine[onnx]` | `fastembed` 0.9.x (ONNX runtime), `huggingface_hub` (0.20 or later) | ONNX embedding backend, without PyTorch: for a service that embeds search queries |
 | `myopenfund-rag-engine[ingest]` | `chunknorris`, `markitdown[pptx]`, `psutil` | document parsing and chunking |
@@ -429,7 +429,7 @@ for hit in hits:
 | `check_collection` raises | When |
 |---|---|
 | `CollectionNotFoundError` | the collection does not exist (it is not created) |
-| `CollectionMismatchError` | it is not one unnamed vector of that dimension compared by cosine: another dimension, another distance (Dot, Euclid, Manhattan), named vectors, no dense vector. With `layout=` (a hybrid collection), it is not that layout: the named dense and sparse vectors, the IDF modifier, on-disk placement, quantisation |
+| `CollectionMismatchError` | it is not one unnamed vector of that dimension compared by cosine: another dimension, another distance (Dot, Euclid, Manhattan), named vectors, no dense vector. With `layout=` (a hybrid collection), it is not that layout: the named dense and sparse vectors, the IDF modifier, on-disk placement, quantisation (not whether the quantised vectors stay in RAM) |
 | `QdrantAuthError` | the API key is refused (HTTP 401 or 403) |
 | the error of the Qdrant client | anything else: an unreachable server, a timeout, a server error |
 
@@ -499,7 +499,9 @@ With one bound only, the conditions on the other bound are left out. The overlap
 
 **Hybrid search.** On a collection with named vectors (a `CollectionLayout` with a `bm25` sparse vector), `search(..., mode="hybrid", layout=layout, sparse=encoder, candidates=50, rrf_k=60)` sends two requests with the same filters, a dense one (`using=layout.dense`) and a BM25 one (`using=layout.sparse`, the vector of `encoder.encode_query`), each for `candidates` points. It fuses them on the client by Reciprocal Rank Fusion (`sum(1 / (rrf_k + rank))`, ties in dense then sparse order) and keeps `limit` hits: the same rule as `rag_engine.local.hybrid_search`, whose lexical candidates come from SQLite FTS5 instead. **`Hit.score` is then the fused score, not a cosine similarity.** A query with no BM25 term sends no BM25 request and returns the dense order. `mode="hybrid"` without a layout that has a sparse vector, or without an encoder, is a `SearchError`. `mode="dense"` (the default) with a `layout` queries `layout.dense`; without one, the unnamed vector, as before.
 
-**Versions.** Search uses Qdrant's query API: qdrant-client 1.10 or later, and a Qdrant server 1.10 or later.
+**RAM or disk.** A hybrid collection is created on disk by default: the vectors, their index and the payload indexes take little RAM while nobody searches. On a machine with RAM to spare (about 1 KB per point of a 768-d model) and many searches, keep them in memory: `CollectionLayout(quantization_always_ram=True, hnsw_on_disk=False, payload_indexes_on_disk=False)`, passed to both `ensure_collection` and `ensure_payload_indexes`. The vectors and index of an existing collection move either way without writing a point again, with Qdrant's `update_collection` (`quantization_config`, `hnsw_config`); a payload index moves when it is deleted and created again.
+
+**Versions.** Search uses Qdrant's query API: qdrant-client 1.11.3 or later, and a Qdrant server 1.10 or later. A hybrid collection, whose payload indexes are on disk by default, is tested on a server 1.20.
 
 ## Evaluating search quality
 
