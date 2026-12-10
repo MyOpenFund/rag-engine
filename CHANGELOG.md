@@ -2,6 +2,30 @@
 
 All notable changes to rag-engine are recorded here. Versions follow [semantic versioning](https://semver.org).
 
+## Unreleased
+
+### Fixed
+
+- **The coverage gate no longer refuses filings that lost nothing.** A line short of its count is
+  checked a second time by place: the gate overrules the count when the chunks, read in document
+  order, skip no line. The count alone refused 783 of 16,037 real 10-Ks, most of them whole: a paragraph repeated
+  inside a longer, windowed one, or two headings of the same words in a row.
+- **A paragraph the converter marked as a heading is no longer lost** (`section_points`,
+  `demote_lost_headings=True`): its words past `context_max_tokens` were in no chunk, and ChunkNorris
+  dropped it whole past `max_chunk_word_count` words with nothing under it, so the gate refused the
+  filing. Its section is chunked again with that heading read as a paragraph, and named in
+  `coverage["demoted_sections"]`.
+
+### Changed
+
+- The coverage check counts with a plain search in place of a regular expression: same counts, and
+  about four times faster on long filings.
+
+### Compatibility
+
+The points of a filing that passed the gate are unchanged (ids, texts, contexts, coverage): no
+re-ingestion. Both fixes act only on a section the gate would have refused.
+
 ## 0.3.1 — 2026-12-03
 
 ### Changed

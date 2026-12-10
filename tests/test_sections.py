@@ -443,3 +443,59 @@ def test_a_section_url_must_be_a_non_blank_string(url):
 def test_a_skipped_section_url_is_still_checked():
     with pytest.raises(ValueError, match="url"):
         _run(sections=_with_url(SECTIONS, "EX-31", ""), skip_section=lambda s: s.kind == "exhibit")
+
+
+# --- headings that are paragraphs ----------------------------------------------------------------
+
+PRODUCTION = replace(ChunkingOptions.v2(), min_chunk_word_count=0)
+CUT = "(b) " + " ".join(f"cut{n}" for n in range(150))  # over context_max_tokens
+DROPPED = "(c) " + " ".join(f"dropped{n}" for n in range(260))  # over max_chunk_word_count, no body
+SETEXT = " ".join(f"under{n}" for n in range(150))
+
+
+def _bylaws(heading):
+    body = " ".join(f"body{n}" for n in range(220))
+    return f"## Bylaws\n\nOpening words.\n\n{heading}\n\n{body}\n\n## End\n\nClosing words.\n"
+
+
+@pytest.mark.parametrize(
+    ("markdown", "long"),
+    [
+        (_bylaws("### " + CUT), CUT),
+        (f"## Bylaws\n\nOpening words.\n\n### {DROPPED}\n\n### (d) Next\n\nText.\n", DROPPED),
+        (_bylaws(SETEXT + "\n---"), SETEXT),
+    ],
+    ids=["cut at context_max_tokens", "dropped by ChunkNorris", "underlined by a page break"],
+)
+def test_a_paragraph_marked_as_a_heading_is_kept_whole(markdown, long):
+    sections = _tile(("EX-3", "exhibit", markdown))
+    with pytest.raises(CoverageError):
+        _run(markdown, sections, options=PRODUCTION, demote_lost_headings=False)
+    result = _run(markdown, sections, options=PRODUCTION)
+    assert result.coverage["demoted_sections"] == ["EX-3"] and result.coverage["missing"] == 0
+    held = {w for p in result.payloads for w in p["text"].split()}
+    assert set(long.split()) <= held
+
+
+def test_only_the_lost_heading_is_demoted():
+    markdown = _bylaws("### " + CUT)
+    out = sections_module._demote_headings(markdown, ["### " + CUT])
+    assert out == markdown.replace("### (b)", "(b)")
+    assert sections_module._demote_headings(markdown, ["no such line"]) == markdown
+
+
+def test_a_filing_that_loses_nothing_is_the_same_with_and_without_demotion():
+    on, off = _run(options=PRODUCTION), _run(options=PRODUCTION, demote_lost_headings=False)
+    assert on.ids == off.ids and on.payloads == off.payloads and on.coverage == off.coverage
+    assert "demoted_sections" not in on.coverage
+
+
+def test_demote_lost_headings_is_checked():
+    with pytest.raises(TypeError, match="demote_lost_headings"):
+        _run(demote_lost_headings="yes")
+
+
+def test_a_loss_within_max_missing_lines_does_not_demote():
+    markdown = _bylaws("### " + CUT)
+    result = _run(markdown, _tile(("EX-3", "exhibit", markdown)), options=PRODUCTION, max_missing_lines=1)
+    assert result.coverage["missing"] == 1 and "demoted_sections" not in result.coverage

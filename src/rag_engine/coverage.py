@@ -36,12 +36,13 @@ Limits (the check can pass a lost line):
   common layout) can be stitched by windows from those labels. It is caught when the lost line
   also raises the count of one of the labels, which a repeat of that label in a later run hides.
 
-Known false refusal (the check refuses although nothing is lost; it fails closed):
-
-- **A paragraph repeated as the start of a longer, windowed line**, or a whole line that is a
-  prefix of a windowed line and longer than its first window: the short line is counted twice in
-  the text (alone and inside the long one), and a window boundary splits its second copy, so the
-  chunks hold it once. Not seen on the 25 pilot 10-Ks.
+**Counting refuses some texts that lost nothing**: a paragraph that also stands inside a longer,
+windowed line (a window boundary splits that copy), or two headings of the same words one after the
+other (their chunks carry one and the same context). So a line short of its count is checked a second
+time, by place: :func:`_lines_lost_in_order` runs the chunks over the text in document order and says
+which lines they skip. The count is overruled only when the walk places every line of the text; it
+fails closed (chunks it cannot follow lose every line from there on). The walk ignores spaces and
+punctuation, so it does not see a word boundary that moved (``1,234 | 56`` against ``1,23 | 456``).
 """
 
 from __future__ import annotations
@@ -108,9 +109,14 @@ def checked_lines(text: str, *, digit_lines: bool = True) -> list[str]:
 
 
 def _count(needle: str, haystack: str) -> int:
-    """Occurrences of ``needle`` in ``haystack``, overlapping ones included: two adjacent copies
-    of a phrase share the space between them, which ``str.count`` would see only once."""
-    return len(re.findall("(?=" + re.escape(needle) + ")", haystack))
+    """Occurrences of ``needle`` (not empty) in ``haystack``, overlapping ones included: two adjacent
+    copies of a phrase share the space between them, which ``str.count`` would see only once."""
+    count = 0
+    at = haystack.find(needle)
+    while at >= 0:
+        count += 1
+        at = haystack.find(needle, at + 1)
+    return count
 
 
 def _seen_lines(chunks: Sequence[Chunk]) -> list[tuple[int, str]]:
@@ -167,10 +173,110 @@ def _window_covers(line: str, seen: list[tuple[int, str]]) -> int:
     return covers
 
 
+def _squeeze(line: str) -> str:
+    """The letters and digits of one line, folded, nothing between them: a word the chunker cut by
+    characters (a long link) is whole again once its pieces are put end to end."""
+    return "".join(_WORD.findall(_fold(line)))
+
+
+def _lines_lost_in_order(text: str, chunks: Sequence[Chunk]) -> set[str]:
+    """The lines of ``text`` (normalised) that ``chunks`` skip, read in document order.
+
+    A cursor runs down the lines of the text; each line of the chunks moves it on when it is the
+    line at the cursor, or the next window of it (one window per chunk, starting within or right
+    after the words held). A line of the text may be passed over only when it is a heading, and a
+    whole label of the context of the chunk that comes next (a label answers for one heading per
+    chunk): that chunk is the first under the heading, so each copy of a repeated heading answers
+    for itself, and a plain line of a heading's words is not taken for it. A chunk line
+    the text has had already (a table head repeated on a later piece) does not move the
+    cursor. Anything else is a loss: the lines up to the next place that matches, or all that remain
+    when none does.
+    """
+    raw: list[str] = []
+    is_heading: list[bool] = []
+    below = [*text.splitlines()[1:], ""]
+    for line, under in zip(text.splitlines(), below):
+        if _LETTER_OR_DIGIT.search(_fold(line)):
+            raw.append(line)
+            # As ChunkNorris reads headings: marked with #, or underlined by a rule.
+            is_heading.append(line.strip().lstrip("- ").startswith("#") or under.startswith(("---", "===")))
+    lines = [_squeeze(line) for line in raw]
+    total = len(lines)
+    lost: set[int] = set()
+    had: set[str] = set()  # the lines before the cursor
+    at = offset = 0  # the line of the cursor, and how much of it the windows hold so far
+    window_chunk = -1  # the chunk that held the last window
+
+    def place(index: int, piece: str) -> bool:
+        """Whether line ``index`` is ``piece``, or opens with it (its first window)."""
+        return index < total and lines[index].startswith(piece)
+
+    def move(index: int, end: int, number: int) -> None:
+        nonlocal at, offset, window_chunk
+        had.update(lines[at:index])
+        at, offset, window_chunk = index, end, number
+        if end == len(lines[index]):
+            had.add(lines[index])
+            at, offset = index + 1, 0
+
+    for number, chunk in enumerate(chunks):
+        if number == window_chunk + 1 and not _LETTER_OR_DIGIT.search(_fold(chunk.text)):
+            window_chunk = number  # a window of signs only (a signature line): the next one follows on
+        labels = {_squeeze(label) for label in (chunk.context or "").split(_CONTEXT_SEPARATOR)}
+        # A heading the chunk holds in its own text is held there: no label answers for it.
+        labels -= {_squeeze(line) for line in chunk.text.splitlines() if line.lstrip("- ").startswith("#")}
+        for chunk_line in chunk.text.splitlines():
+            piece = _squeeze(chunk_line)
+            if not piece:
+                continue
+            if at < total and offset and number == window_chunk + 1:  # the next window of the line
+                line = lines[at]
+                # From a window whose new words are signs only (nothing past the overlap) onwards.
+                starts = range(max(0, offset - len(piece)), offset + 1)
+                ends = [start + len(piece) for start in starts if line.startswith(piece, start)]
+                if ends:
+                    move(at, max(ends), number)
+                    continue
+            # Past the headings this chunk carries in its context, as far as the line is found: a
+            # paragraph that opens with the words of its heading is not the heading.
+            found: tuple[int, set[str]] | None = None
+            index, passed = at, set()
+            while True:
+                if place(index, piece):
+                    found = index, set(passed)
+                if offset or index >= total or not is_heading[index] or lines[index] not in labels - passed:
+                    break
+                passed.add(lines[index])
+                index += 1
+            if found is not None:
+                labels -= found[1]
+                move(found[0], len(piece), number)
+                continue
+            if piece in had:
+                continue
+            # A last window may add only punctuation (a closing pipe) to the overlap it repeats.
+            if at and not offset and number == window_chunk + 1 and lines[at - 1].endswith(piece):
+                continue
+            index = next((n for n in range(at, total) if place(n, piece)), total)
+            lost.update(range(at, index))
+            if index == total:
+                return {_norm(raw[n]) for n in lost}
+            move(index, len(piece), number)
+    lost.update(range(at, total))
+    return {_norm(raw[n]) for n in lost}
+
+
+def lost_in_order(text: str, chunks: Sequence[Chunk], lines: Sequence[str]) -> list[str]:
+    """Those of ``lines`` that ``chunks`` skip, read in document order (:func:`_lines_lost_in_order`)."""
+    lost = _lines_lost_in_order(text, chunks)
+    return [line for line in lines if _norm(line) in lost]
+
+
 def missing_lines(text: str, chunks: Sequence[Chunk], *, digit_lines: bool = True) -> list[str]:
     """The distinct lines of ``text`` (:func:`checked_lines` with ``digit_lines``) that ``chunks``
-    hold fewer times than ``text`` has them, in the order of the text. An empty list means every
-    line is held."""
+    hold fewer times than ``text`` has them, in the order of the text; none when the chunks, read
+    in document order, skip no line (:func:`_lines_lost_in_order`). An empty list means every line
+    is held."""
     seen = _seen_lines(chunks)
     seen_text = "\n".join(line for _, line in seen)
     source = "\n".join(_norm(line) for line in text.splitlines())
@@ -181,4 +287,10 @@ def missing_lines(text: str, chunks: Sequence[Chunk], *, digit_lines: bool = Tru
         held = _count(needle, seen_text)
         if held < wanted and held + _window_covers(needle, seen) < wanted:
             missing.append(line)
-    return missing
+    if not missing:
+        return missing
+    lost = _lines_lost_in_order(text, chunks)
+    if not lost:
+        return []
+    # The walk may name another line than the count (a lost line whose words stand elsewhere).
+    return [line for line in missing if _norm(line) in lost] or missing
