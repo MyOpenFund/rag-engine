@@ -12,8 +12,8 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
   of 10-Ks, a whole Qdrant server went from 0.85 to 0.33 GB. For the former placement:
   `CollectionLayout(quantization_always_ram=True, hnsw_on_disk=False, payload_indexes_on_disk=False)`.
   **Caveat:** on 12,472,034 points (16,036 10-Ks), a dense search over the whole collection with
-  no filter timed out every time (6 of 6 at 60 s), while a search filtered on one company took 1 to
-  2 s; the query-time settings (`hnsw_ef`, rescoring) are not exposed yet. The default layout needs
+  no filter timed out every time (6 of 6 at 60 s), while a search filtered on one company took about
+  1 to 2.5 s; the query-time settings (`hnsw_ef`, rescoring) are not exposed yet. The default layout needs
   a Qdrant server 1.11 or later (payload indexes on disk); only 1.20 is tested.
 - **`check_collection` and `ensure_collection` no longer compare `quantization_always_ram`**, so
   moving the vectors of a live collection between RAM and disk does not lock its readers out.
