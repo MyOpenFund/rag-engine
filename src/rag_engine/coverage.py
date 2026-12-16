@@ -73,13 +73,25 @@ class CoverageError(RagEngineError):
     """Some lines of a text are held by no chunk; nothing of the document may be written.
 
     ``missing`` lists the lines, ``section`` names the piece of the document they belong to
-    (``None`` for a whole document)."""
+    (``None`` for a whole document), and ``start`` and ``end`` are that section's character
+    offsets in the document's Markdown (``None`` when not known)."""
 
-    def __init__(self, missing: Sequence[str], *, section: str | None = None, doc_id: str | None = None):
+    def __init__(
+        self,
+        missing: Sequence[str],
+        *,
+        section: str | None = None,
+        doc_id: str | None = None,
+        start: int | None = None,
+        end: int | None = None,
+    ):
         self.missing = list(missing)
         self.section = section
         self.doc_id = doc_id
-        where = " ".join(part for part in (doc_id, f"section {section!r}" if section else None) if part)
+        self.start = start
+        self.end = end
+        span = f" (characters {start}-{end})" if start is not None and end is not None else ""
+        where = " ".join(part for part in (doc_id, f"section {section!r}{span}" if section else None) if part)
         first = self.missing[0][:80] if self.missing else ""
         super().__init__(
             f"{where + ': ' if where else ''}{len(self.missing)} line(s) held by no chunk, first: {first!r}"

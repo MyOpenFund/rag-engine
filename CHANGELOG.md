@@ -11,6 +11,10 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
   and the payload indexes (`payload_indexes_on_disk`, new) no longer stay in RAM. On 628,692 points
   of 10-Ks, a whole Qdrant server went from 0.85 to 0.33 GB. For the former placement:
   `CollectionLayout(quantization_always_ram=True, hnsw_on_disk=False, payload_indexes_on_disk=False)`.
+  **Caveat:** on 12,472,034 points (16,036 10-Ks), a dense search over the whole collection with
+  no filter timed out every time (6 of 6 at 60 s), while a search filtered on one company took 1 to
+  2 s; the query-time settings (`hnsw_ef`, rescoring) are not exposed yet. The default layout needs
+  a Qdrant server 1.11 or later (payload indexes on disk); only 1.20 is tested.
 - **`check_collection` and `ensure_collection` no longer compare `quantization_always_ram`**, so
   moving the vectors of a live collection between RAM and disk does not lock its readers out.
 - The coverage check counts with a plain search in place of a regular expression: same counts, and
@@ -22,6 +26,8 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
 - `QdrantStore.ensure_payload_indexes(..., layout=)`: the indexes it creates follow the layout's
   `payload_indexes_on_disk` and `tenant_field` (new: the field by which most searches filter, whose
   points Qdrant stores together). Without `layout`, unchanged.
+- `CoverageError.start` and `.end`: the character offsets of the failing section in the
+  document's Markdown, also in its message (`None` for a whole document).
 
 ### Fixed
 
@@ -34,6 +40,8 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
   dropped it whole past `max_chunk_word_count` words with nothing under it, so the gate refused the
   filing. Its section is chunked again with that heading read as a paragraph, and named in
   `coverage["demoted_sections"]`.
+- `ensure_payload_indexes` with a layout on disk no longer fails on qdrant-client 1.11.3 for a geo,
+  text or bool index (that client has no `on_disk` for them): such an index is created in RAM there.
 
 ### Compatibility
 

@@ -313,16 +313,21 @@ def _index_kinds(indexes: Iterable[Any]) -> list[tuple[str, models.PayloadSchema
 
 
 def _index_schema(kind: models.PayloadSchemaType, *, on_disk: bool, tenant: bool) -> Any:
-    """The ``field_schema`` of a payload index: the bare kind unless a setting departs from it."""
+    """The ``field_schema`` of a payload index: the bare kind unless a setting departs from it.
+
+    A setting the installed qdrant-client cannot send for that kind is left out: in 1.11.3, the
+    oldest accepted, geo, text and bool indexes have no ``on_disk``, so they stay in RAM there.
+    """
+    params = getattr(models, f"{kind.value.capitalize()}IndexParams")
+    known = getattr(params, "model_fields", None) or getattr(params, "__fields__", {})
     settings: dict[str, bool] = {}
-    if on_disk:
+    if on_disk and "on_disk" in known:
         settings["on_disk"] = True
-    if tenant:
+    if tenant and "is_tenant" in known:
         settings["is_tenant"] = True
     if not settings:
         return kind
-    # qdrant-client 1.11.3, the oldest accepted, puts every kind on disk but geo, text and bool.
-    return getattr(models, f"{kind.value.capitalize()}IndexParams")(type=kind.value, **settings)
+    return params(type=kind.value, **settings)
 
 
 def _port(value: object) -> int:
@@ -716,7 +721,8 @@ class QdrantStore:
         ``ValueError`` raised before anything is sent.
 
         ``layout`` says where the indexes created now live: on disk when its
-        ``payload_indexes_on_disk``, and that of its ``tenant_field`` as Qdrant's tenant index. A
+        ``payload_indexes_on_disk`` (but geo, text and bool indexes with qdrant-client 1.11.3,
+        which cannot put them there), and that of its ``tenant_field`` as Qdrant's tenant index. A
         ``tenant_field`` that is not a keyword field of ``indexes`` is a ``ValueError``. Without a
         layout they are in RAM, with no tenant.
 
