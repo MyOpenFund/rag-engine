@@ -153,6 +153,9 @@ def test_coverage_failure_raises_before_embedding(monkeypatch):
         _run(embedder=embedder, sparse=sparse)
     assert raised.value.section == "Item 7" and raised.value.doc_id == DOC_ID
     assert raised.value.missing == ["Operating expenses rose 4 %."]
+    item7 = SECTIONS[2]
+    assert (raised.value.start, raised.value.end) == (item7.start, item7.end)
+    assert f"characters {item7.start}-{item7.end}" in str(raised.value)
     assert embedder.calls == [] and sparse.calls == []
 
 

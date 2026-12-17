@@ -66,6 +66,13 @@ def test_coverage_error_message_names_section_and_count():
     err = CoverageError(["a lost line"], section="Item 7", doc_id="abc")
     assert err.missing == ["a lost line"] and err.section == "Item 7"
     assert "abc" in str(err) and "Item 7" in str(err) and "1 line" in str(err)
+    assert (err.start, err.end) == (None, None) and "characters" not in str(err)
+
+
+def test_coverage_error_carries_the_offsets_of_its_section():
+    err = CoverageError(["a lost line"], section="Item 7", doc_id="abc", start=120, end=4567)
+    assert (err.start, err.end) == (120, 4567)
+    assert "section 'Item 7' (characters 120-4567)" in str(err)
 
 
 # --- C1: no false positives on real filings, no loss let through -------------------------------

@@ -306,7 +306,9 @@ def section_points(
         if was_demoted:
             demoted.append(section.name)
         if len(lost) > max_missing_lines:
-            raise CoverageError(lost, section=section.name, doc_id=doc_id)
+            raise CoverageError(
+                lost, section=section.name, doc_id=doc_id, start=section.start, end=section.end
+            )
         lines += len(checked_lines(text, digit_lines=check_digit_lines))
         missing += len(lost)
         # Nothing a chunk must hold (rules; page numbers when digit lines are not checked): no

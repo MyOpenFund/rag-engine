@@ -1337,6 +1337,23 @@ def test_every_kind_of_index_can_be_on_disk(kind):
     assert (call[2].type.value, call[2].on_disk) == (kind.value, True)
 
 
+@pytest.mark.parametrize("kind", ["bool", "text", "geo"])
+def test_a_kind_the_client_cannot_put_on_disk_is_sent_bare(monkeypatch, kind):
+    # qdrant-client 1.11.3, the oldest accepted: these three index parameters have no on_disk.
+    import pydantic
+
+    class OldParams(pydantic.BaseModel, extra="forbid"):
+        type: str
+
+    monkeypatch.setattr(models, f"{kind.capitalize()}IndexParams", OldParams)
+    store, client = index_store()
+    fields = [("before", "keyword"), ("f", kind), ("after", "integer")]
+    assert store.ensure_payload_indexes("c", fields, layout=CollectionLayout()) == ["before", "f", "after"]
+    sent = {call[1]: call[2] for call in client.created()}
+    assert sent["f"] == models.PayloadSchemaType(kind)
+    assert sent["after"] == models.IntegerIndexParams(type="integer", on_disk=True)
+
+
 def test_indexes_in_ram_are_sent_as_bare_kinds():
     store, client = index_store()
     layout = CollectionLayout(payload_indexes_on_disk=False, tenant_field="entity_value")
