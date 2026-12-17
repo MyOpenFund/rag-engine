@@ -46,7 +46,10 @@ jobs:
     runs-on: ubuntu-latest
     services:
       qdrant:
-        image: qdrant/qdrant:v1.20.0
+        # qdrant/qdrant:v1.20.0 through Google's Docker Hub mirror (same digest):
+        # anonymous Docker Hub pulls from runners are refused or rate-limited at
+        # times, and Qdrant publishes on Docker Hub only.
+        image: mirror.gcr.io/qdrant/qdrant:v1.20.0
         ports:
           - 6333:6333
     env:
