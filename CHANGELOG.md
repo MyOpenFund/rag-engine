@@ -27,8 +27,10 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
   `ChunkingOptions.v3()` is `v2()` with `unicode_form="NFKC"` (new field; `UNICODE_FORMS`): the
   NFKD text of ChunkNorris is composed again before the context and the token cap, fractions kept.
   NFKD Korean was embedded as single jamo (23 e5 tokens for `삼성전자 영업이익`, 4 composed).
-  `ingest_document` accepts `"v3"`; `"NFKC"` is accepted under the label `"v3"` only, and `"v3"`
-  needs `"NFKC"`, the context header and a token cap. The title is put in NFKC too (fractions kept).
+  `"NFKC"` is accepted under the label `"v3"` and the labels derived from it only (they start with
+  `"v3+"` and name an override: `"v3+min_words=0"`), and they need it, so a label never names two
+  text forms; `"v3"` itself also needs the context header and a token cap. `ingest_document` accepts
+  `"v3"` and `"v3+…"`. The title is put in NFKC too (fractions kept).
   v1 and v2 chunks are unchanged, so existing collections are untouched; a v3 collection is a new
   collection. Search it with the new `query_form="NFKC"` of `search`, `hybrid_search` and
   `evaluate` (`QUERY_FORMS`; `rag-engine eval --query-form`), recorded in the eval report as
@@ -53,7 +55,8 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
   deeper than that, is refused with a `ValueError`); the leftover image is removed too. Texts that
   one cleanup pass does not settle chunk differently: a nested image, or a single image whose
   removal leaves whitespace at an end or three line breaks (an indented line after it may lose
-  its indent). No word is lost either way.
+  its indent). No word is lost either way, but for one glued to the base64 text left of a nested
+  image: in `;base64,Operating income`, `Operating` reads as base64 and goes with the image.
 - **Fractions and superscripts are no longer glued to the number before them** (every format, v1 and
   v2, `LocalIndex` included): ChunkNorris puts each line in Unicode NFKD, so the Fed's "4¼ to 4½
   percent" was stored and served as "41⁄4 to 41⁄2 percent", and "10²" as "102". `Chunk.text` and

@@ -154,7 +154,7 @@ def _parser() -> argparse.ArgumentParser:
         default=QUERY_NORMALIZATION,
         help=(
             f"Unicode form the questions are put in (default {QUERY_NORMALIZATION}, for a collection "
-            "chunked with the v1 or v2 profile; NFKC for v3)"
+            "chunked with the v1 or v2 profile; NFKC for v3 and the labels derived from it, v3+...)"
         ),
     )
     evaluation.add_argument("--output", metavar="FILE", help="also write the full report there, as JSON")

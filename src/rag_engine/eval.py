@@ -1983,7 +1983,8 @@ def evaluate(
     ``questions`` is a :class:`QuestionSet` (from :func:`load_questions`) or any iterable of
     :class:`Question` with distinct ids. ``collection`` must exist with the dimension of the
     embedder; it is not checked here. ``normalize_query`` and ``query_form`` are the arguments
-    of ``search``: ``query_form="NFKC"`` for a collection chunked with the v3 profile.
+    of ``search``: ``query_form="NFKC"`` for a collection chunked with the v3 profile or
+    a label derived from it (``"v3+..."``).
 
     Errors. :class:`EvalError`, before anything is asked, for no question, something that is
     not a ``Question``, an id used twice, a question that holds nothing to search for once

@@ -574,7 +574,8 @@ def hybrid_search(
       word (``"???"``) is searched on the dense side alone.
     - ``query_form``: the Unicode form the query is put in for both sides, one of
       :data:`rag_engine.search.QUERY_FORMS`: ``"NFKD"`` (default) for chunks of the v1 and v2
-      profiles, ``"NFKC"`` for v3 chunks. A wrong form finds no Korean or Japanese term by FTS.
+      profiles, ``"NFKC"`` for v3 (and ``"v3+..."``) chunks. A wrong form finds no Korean or Japanese
+      term by FTS.
     - ``filters`` (every field of :class:`SearchFilters`) restrict both sides alike.
     - Both sides are searched under the lock of ``index`` (the query is embedded before), and
       a dense hit whose chunk has no SQLite row is dropped before the fusion
