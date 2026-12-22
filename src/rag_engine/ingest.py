@@ -139,7 +139,8 @@ def ingest_document(
     string, an ``ocr_languages`` that is not a list of language codes joined by ``+``, a
     reserved or derived key in ``metadata``; ``TypeError`` for a ``metadata`` that is not a
     mapping. Nothing else is caught: an error of the chunker (``UnsupportedFormatError``, a
-    missing file, a parser error), of the embedder or of the store
+    missing file, a parser error, a text whose base64 images are nested deeper than
+    ``chunking_options.cleanup_max_passes``), of the embedder or of the store
     (:class:`rag_engine.store.QdrantAuthError` and others, with the number of points written
     before the failure in ``points_written``) is raised unchanged. An embedder that does not
     return one vector per chunk is a ``ValueError``, raised before anything is written.

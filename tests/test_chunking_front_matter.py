@@ -197,7 +197,7 @@ def _parsed(text: str) -> str:
 
     from rag_engine.chunking import _parse_markdown
 
-    return _parse_markdown(MarkdownParser, text).to_string()
+    return _parse_markdown(MarkdownParser, text, 32).to_string()
 
 
 YAML_HEADER = "---\ntitle: Foxtrot Annual Report\ntags: alpha, bravo\n---\nIndia body paragraph here.\n"
@@ -321,3 +321,111 @@ def test_preprocessing_is_linear_on_pathological_input(text):
     start = time.perf_counter()
     _markdown_for_parser(text)
     assert time.perf_counter() - start < 1.0
+
+
+# --- Backlog 8k: base64 images nested in one another --------------------------------------------
+
+#: ``cleanup_string`` removes each base64 image once: a URI cut in two by another one is whole
+#: again after the first pass, and ``parse_string`` cleans the string it is given a second time.
+NESTED_URI = "data:image/pngdata:image/png;base64,AAAA;base64,BBBB"
+NESTED_TWICE = "data:image/pngdata:image/pngdata:image/png;base64,AAAA;base64,BBBB;base64,CCCC"
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize("uri", [NESTED_URI, NESTED_TWICE], ids=["nested", "nested-twice"])
+@pytest.mark.parametrize(
+    "rest",
+    ["", "Intro x ray\n---GLUED gamma\n"],
+    ids=["alone", "with-a-glued-rule"],
+)
+def test_a_nested_base64_image_before_a_rule_keeps_the_first_page(profile, uri, rest):
+    text = f"{uri}---\npage one alpha\n---\npage two beta\n{rest}"
+    chunks = _chunk(text, profile)
+    assert _missing_words(text.replace(uri, ""), chunks) == []
+    assert not any("base64" in chunk.text for chunk in chunks)
+
+
+#: A single image whose removal leaves three line breaks and an indent: one pass does not settle it.
+SINGLE_UNSETTLED = " word\n\n\ndata:image/png;base64,QUJD\n\t- item alpha\n---\nbeta\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [f"Intro {NESTED_URI} alpha\n---\nbeta\n", f"Intro {NESTED_TWICE} alpha\n---\nbeta\n", SINGLE_UNSETTLED],
+    ids=["nested", "nested-twice", "single-image-unsettled"],
+)
+def test_the_parser_gets_a_text_its_cleanup_leaves_unchanged(text, monkeypatch):
+    from chunknorris.parsers import MarkdownParser
+
+    from rag_engine.chunking import _parse_markdown
+
+    seen: list[str] = []
+    original = MarkdownParser.parse_string
+
+    def spy(self, md_string):
+        seen.append(md_string)
+        return original(self, md_string)
+
+    monkeypatch.setattr(MarkdownParser, "parse_string", spy)
+    _parse_markdown(MarkdownParser, text, 32)
+    assert len(seen) == 1 and MarkdownParser.cleanup_string(seen[0]) == seen[0]
+
+
+def _nested(depth: int, media: str = "png") -> str:
+    """A base64 image with ``depth`` more images nested in it, each cut after its media type."""
+    opener = f"data:image/{media}"
+    return opener * (depth + 1) + ";base64,QUJD" * (depth + 1)
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_nesting_deeper_than_cleanup_max_passes_is_refused(profile):
+    text = f"{_nested(3)}---\npage one alpha\n---\npage two beta\n"
+    tight = {name: dataclasses.replace(options, cleanup_max_passes=3) for name, options in PROFILES.items()}
+    with pytest.raises(ValueError, match="cleanup_max_passes"):
+        _chunk(text, profile, tight)
+    loose = {name: dataclasses.replace(options, cleanup_max_passes=5) for name, options in PROFILES.items()}
+    assert _missing_words("page one alpha page two beta", _chunk(text, profile, loose)) == []
+
+
+@pytest.mark.parametrize("bad", [1, 0, -1, True, 1.5, "32", None])
+def test_cleanup_max_passes_is_an_integer_of_at_least_one(bad):
+    with pytest.raises(ValueError, match="cleanup_max_passes"):
+        ChunkingOptions(cleanup_max_passes=bad)
+
+
+def test_deep_nesting_is_refused_in_bounded_time():
+    # One pass per nesting level over the whole text would be quadratic: 5,000 levels, ~110 kB.
+    import time
+
+    from chunknorris.parsers import MarkdownParser
+
+    from rag_engine.chunking import _parse_markdown
+
+    text = _nested(5_000) + "---\npage one\n---\npage two\n"
+    start = time.perf_counter()
+    with pytest.raises(ValueError, match="cleanup_max_passes"):
+        _parse_markdown(MarkdownParser, text, 32)
+    assert time.perf_counter() - start < 2.0
+
+
+def test_random_nested_base64_images_lose_no_word():
+    rng = random.Random(8)
+    for _ in range(300):
+        parts: list[str] = []
+        for index in range(rng.randint(1, 6)):
+            uri = rng.choice(["data:image/png;base64,QUJD", "data:image/svg+xml;base64,QQ=="])
+            for _ in range(rng.randint(0, 3)):
+                # Cut the URI after its media type and put a whole URI in the cut.
+                cut = len("data:image/png")
+                uri = uri[:cut] + uri + uri[cut:]
+            parts.append(rng.choice([uri, f"word{index}"]))
+            # A separator after each part: base64 letters would run on into a glued word.
+            parts.append(rng.choice([" ", "\n", "---", "\n---\n", "\n\n\n", "\n\t", "\n  - "]))
+        text = "".join(parts)
+        image = re.compile(r"data:image/(?:png|svg\+xml);base64,[A-Za-z0-9+/]+=*")
+        expected = text
+        while image.search(expected):
+            expected = image.sub(" ", expected)
+        expected_words = {w for w in _words(expected) if w.startswith("word")}
+        for profile in PROFILES:
+            assert _missing_words(" ".join(sorted(expected_words)), _chunk(text, profile)) == [], text

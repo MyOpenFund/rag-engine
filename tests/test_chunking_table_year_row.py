@@ -390,7 +390,7 @@ def _parsed(text: str) -> str:
 
     from rag_engine.chunking import _parse_markdown
 
-    return _parse_markdown(MarkdownParser, text).to_string()
+    return _parse_markdown(MarkdownParser, text, 32).to_string()
 
 
 @pytest.mark.parametrize("text", YAML_VARIANTS.values(), ids=YAML_VARIANTS.keys())
