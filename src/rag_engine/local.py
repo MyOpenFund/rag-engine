@@ -46,6 +46,7 @@ from .search import (
     Hit,
     SearchError,
     SearchFilters,
+    _check_query_form,
     _encodable,
     _rrf_fuse,
     is_searchable,
@@ -369,9 +370,10 @@ class LocalIndex:
         chunks in the index, still served. To replace a document, call :meth:`delete` first.
 
         The text is stored as given: no normalisation, no trimming. The chunker already gives it
-        in NFKD, the form :func:`hybrid_search` puts the query in; a caller that builds chunks
-        itself is to do the same. The fractions and superscripts it keeps (``4¼``) are served as
-        given and indexed by FTS as NFKD writes them (``41⁄4``), the form the query has.
+        in NFKD (v1, v2) or NFKC (v3), the form :func:`hybrid_search` puts the query in with its
+        ``query_form``; a caller that builds chunks itself is to do the same. The fractions and
+        superscripts it keeps (``4¼``) are served as given and indexed by FTS as NFKD writes them
+        (``41⁄4``), the form the query has.
 
         Each chunk is stored with ``{"doc_id": doc_id, **payload}`` plus ``chunk_number``,
         ``text``, ``context`` (when the chunk has one), ``page`` (when it has one), and
@@ -560,15 +562,19 @@ def hybrid_search(
     rrf_k: int = DEFAULT_RRF_K,
     selector: Callable[[list[Hit], np.ndarray, int], list[Hit]] | None = None,
     max_terms: int = DEFAULT_MAX_TERMS,
+    query_form: str = QUERY_NORMALIZATION,
 ) -> list[Hit]:
     """The chunks of ``index`` that best answer ``query``: dense and BM25, fused by RRF.
 
     - Dense: :func:`rag_engine.search.search` on ``index.store``, ``candidates`` deep, with
       ``date_filter_mode`` set to :data:`DATE_FILTER_MODE` (no payload-schema read).
     - Lexical: the FTS5 table, ``candidates`` deep, ordered by ``bm25()``, on
-      :func:`fts_query` of the query put in NFKD (the form chunks are stored in), on its first
+      :func:`fts_query` of the query put in ``query_form`` (the form chunks are stored in), on its first
       ``max_terms`` distinct words (default :data:`DEFAULT_MAX_TERMS`). A query without any
       word (``"???"``) is searched on the dense side alone.
+    - ``query_form``: the Unicode form the query is put in for both sides, one of
+      :data:`rag_engine.search.QUERY_FORMS`: ``"NFKD"`` (default) for chunks of the v1 and v2
+      profiles, ``"NFKC"`` for v3 chunks. A wrong form finds no Korean or Japanese term by FTS.
     - ``filters`` (every field of :class:`SearchFilters`) restrict both sides alike.
     - Both sides are searched under the lock of ``index`` (the query is embedded before), and
       a dense hit whose chunk has no SQLite row is dropped before the fusion
@@ -596,15 +602,16 @@ def hybrid_search(
     _count("candidates", candidates)
     _count("rrf_k", rrf_k)
     _count("max_terms", max_terms)
+    form = _check_query_form(query_form, True, SearchError)
     once = _OnceQuery(embedder)
     if isinstance(query, str) and query.strip() and _encodable(query) and is_searchable(query):
-        normalized = unicodedata.normalize(QUERY_NORMALIZATION, query)
+        normalized = unicodedata.normalize(form, query)
         if is_searchable(normalized):
             # Embedded before the lock is taken: a slow model must not hold writers back.
             # A query search() refuses is not embedded: search() raises before asking.
             once.encode_query(normalized)
     try:
-        match: str | None = fts_query(unicodedata.normalize(QUERY_NORMALIZATION, query), max_terms=max_terms)
+        match: str | None = fts_query(unicodedata.normalize(form, query), max_terms=max_terms)
     except (TypeError, ValueError):
         match = None
     # Both sides under the index lock: they see the same state of the index.
@@ -618,6 +625,7 @@ def hybrid_search(
             limit=candidates,
             max_limit=candidates,
             date_filter_mode=DATE_FILTER_MODE,
+            query_form=form,
         )
         lexical = [] if match is None else index._fts_rows(match, filters, candidates)
         # A dense hit without its SQLite row (a write cut half-way) is not served.

@@ -806,8 +806,8 @@ def test_a_v2_profile_without_a_tokenizer_is_refused_before_anything_is_read(set
 
 def test_an_unknown_profile_label_is_refused_before_anything_is_read(setup, monkeypatch):
     stub_chunker(monkeypatch, THREE, setup.chunk_calls)
-    with pytest.raises(ValueError, match=r'chunking_options.version must be "v1" or "v2"'):
-        setup.ingest(chunking_options=ChunkingOptions(version="v3"))
+    with pytest.raises(ValueError, match=r'chunking_options.version must be "v1", "v2" or "v3"'):
+        setup.ingest(chunking_options=ChunkingOptions(version="v4"))
     assert setup.chunk_calls == []
     assert setup.untouched
 
@@ -822,6 +822,17 @@ def test_v2_writes_context_and_embeds_it_with_the_text(setup, monkeypatch):
     assert first.payload["text"] == "Revenue grew."
     assert "context" not in second.payload
     assert setup.embedder.passage_calls == [["Report › Item 7\n\nRevenue grew.", "No heading above."]]
+
+
+def test_v3_is_accepted_and_embeds_the_composed_text(setup, monkeypatch):
+    composed = [Chunk("영업이익 4¼", None, "Report › 요약")]
+    stub_chunker(monkeypatch, composed)
+    setup.ingest(
+        "report.md", chunking_options=ChunkingOptions.v3(), tokenizer=WordTokenizer(), ingestion_date=WHEN
+    )
+    (point,) = setup.client.written
+    assert point.payload["text"] == "영업이익 4¼"
+    assert setup.embedder.passage_calls == [["Report › 요약\n\n영업이익 41⁄4"]]
 
 
 def test_v1_writes_no_context_key(setup, monkeypatch):

@@ -276,3 +276,16 @@ def test_the_sparse_query_is_encoded_before_any_request(store, embedder):
             "capex", collection=COLLECTION, store=store, embedder=embedder, layout=LAYOUT, mode="hybrid",
             sparse=Broken(), filters=SearchFilters(date_from=datetime.date(2020, 1, 1)),
         )  # fmt: skip
+
+
+@pytest.mark.parametrize(("form", "expected"), [("NFKD", "NFKD"), ("NFKC", "NFKC"), (None, "NFKD")])
+def test_the_bm25_query_follows_query_form(store, embedder, form, expected):
+    import unicodedata
+
+    _load(store, embedder, ROWS)
+    encoder = WordEncoder()
+    kw = {"collection": COLLECTION, "store": store, "embedder": embedder, "layout": LAYOUT, "limit": 4}
+    if form is not None:
+        kw["query_form"] = form
+    search("société 영업이익", mode="hybrid", sparse=encoder, **kw)
+    assert encoder.queries == [unicodedata.normalize(expected, "société 영업이익")]

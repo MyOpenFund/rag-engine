@@ -11,6 +11,7 @@ import dataclasses
 import datetime
 import hashlib
 import json
+import unicodedata
 from fractions import Fraction
 
 import pytest
@@ -1246,3 +1247,29 @@ def test_the_report_shown_in_the_documentation_is_the_one_of_the_fixture(store, 
     root = Path(__file__).resolve().parent.parent
     for name in ("README.md", "eval/README.md"):
         assert shown in (root / name).read_text(encoding="utf-8"), name
+
+
+def test_query_form_nfkc_is_used_and_recorded():
+    store = small_store({"a": ["alpha"]})
+    embedder = FakeEmbedder(SPEC)
+    questions = [question(text="caf\u0065\u0301 영업이익")]
+    report = evaluate(questions, collection="c", store=store, embedder=embedder, query_form="NFKC")
+    assert embedder.calls == [unicodedata.normalize("NFKC", "café 영업이익")]
+    assert report.parameters["query_normalization"] == "NFKC"
+    assert "query normalisation NFKC" in format_report(report)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"query_form": "NFC"}, "query_form must be one of NFKD, NFKC"),
+        ({"query_form": None}, "query_form must be one of NFKD, NFKC"),
+        ({"query_form": "NFKC", "normalize_query": False}, "needs normalize_query=True"),
+    ],
+)
+def test_a_bad_query_form_is_refused_before_anything_is_asked(kwargs, match):
+    store = small_store({"a": ["alpha"]})
+    embedder = FakeEmbedder(SPEC)
+    with pytest.raises(EvalError, match=match):
+        evaluate([question()], collection="c", store=store, embedder=embedder, **kwargs)
+    assert embedder.calls == []
