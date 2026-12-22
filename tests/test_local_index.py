@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import sqlite3
 import threading
+import unicodedata
 
 import numpy as np
 import pytest
@@ -336,6 +337,23 @@ def test_hybrid_search_with_select_diverse_returns_limit_hits(index, embedder):
     assert [hit.point_id for hit in first] == [hit.point_id for hit in again]
     scores = [hit.score for hit in first]
     assert scores == sorted(scores, reverse=True)  # fused order, best first
+
+
+def test_fractions_and_superscripts_are_served_as_given_and_found_as_the_query_writes_them(index, embedder):
+    # The query is put in NFKD ("4¼" is "41⁄4" there): the FTS side has to index that form.
+    text, context = "a target range of 4¼ to 4½ percent", "Report › 10² km²"
+    _add(index, embedder, "a", [text], contexts=[context])
+    for query in ("4¼", "10²"):
+        (row,) = index._fts_rows(fts_query(unicodedata.normalize("NFKD", query)), None, 5)
+        assert row.doc_id == "a"
+    # Served by both sides, then by the FTS side alone.
+    for _ in range(2):
+        hit = hybrid_search("4¼ percent", index=index, embedder=embedder, filters=None, limit=1)[0]
+        assert (hit.doc_id, hit.text, hit.payload["text"]) == ("a", text, text)
+        assert hit.payload["context"] == context
+        index.store.client.delete(
+            index.collection, points_selector=models.PointIdsList(points=[hit.point_id])
+        )
 
 
 def test_a_query_without_words_searches_the_dense_side_alone(index, embedder):

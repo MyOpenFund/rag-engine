@@ -41,7 +41,7 @@ __all__ = [
 ]
 
 #: The Unicode form a query is put in before it is embedded (``normalize_query=True``): the
-#: form the chunker stores, and therefore embeds, the text of the chunks in.
+#: form the text of the chunks is embedded in (``Chunk.embedded_text``).
 QUERY_NORMALIZATION = "NFKD"
 
 #: The ``mode`` values of :func:`search`.
@@ -559,7 +559,7 @@ def search(
       error names the maximum. This holds for the default limit too, when ``max_limit`` is
       set below it.
     - ``normalize_query``: put the query in Unicode NFKD (:data:`QUERY_NORMALIZATION`) before
-      embedding it. The chunker stores, and embeds, the text of the chunks in that form. For
+      embedding it. The text of the chunks is embedded in that form. For
       most languages the tokenizer of the default model gives the same tokens either way;
       for Japanese (voiced kana), Korean and Vietnamese it does not, and only an NFKD query
       is cut into the tokens the chunks were cut into. Leave it on; ``False`` is for a
