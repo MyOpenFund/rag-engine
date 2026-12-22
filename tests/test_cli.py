@@ -173,6 +173,18 @@ def test_eval_writes_the_json_report(built, capsys, tmp_path):
     assert "hit@1" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(("arguments", "form"), [((), "NFKD"), (("--query-form", "NFKC"), "NFKC")])
+def test_eval_query_form(built, tmp_path, arguments, form):
+    output = tmp_path / "report.json"
+    assert run("--output", str(output), *arguments) == 0
+    assert json.loads(output.read_text(encoding="utf-8"))["parameters"]["query_normalization"] == form
+
+
+def test_eval_refuses_an_unknown_query_form(built, capsys):
+    assert run("--query-form", "NFC") == 2
+    assert "--query-form" in capsys.readouterr().err
+
+
 def test_eval_output_in_a_missing_directory_is_refused_before_the_evaluation(built, capsys, tmp_path):
     assert run("--output", str(tmp_path / "absent" / "report.json")) == 2
     assert "absent" in capsys.readouterr().err

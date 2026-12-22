@@ -616,3 +616,45 @@ def test_a_lone_surrogate_is_a_store_error_before_any_write(index, embedder, whe
         index.add(doc_id, [chunk], vectors, payload, first_index=0)
     assert index.store.count(COLLECTION) == 0
     assert index.doc_ids() == set()
+
+
+# --- query_form: v3 chunks are stored composed --------------------------------------------------
+
+V3_TEXTS = ["영업이익 증가 보고서", "ガス 料金 の 見通し", "société générale résultats"]
+
+
+@pytest.mark.parametrize("term", ["영업이익", "ガス", "société"])
+def test_a_composed_term_is_found_by_fts_with_query_form_nfkc_only(index, embedder, term):
+    _add(index, embedder, "v3", [unicodedata.normalize("NFC", t) for t in V3_TEXTS])
+    lexical = index._fts_rows(fts_query(unicodedata.normalize("NFKC", term)), None, 10)
+    assert len(lexical) == 1
+    hits = hybrid_search(term, index=index, embedder=embedder, filters=None, limit=3, query_form="NFKC")
+    assert term in hits[0].text or unicodedata.normalize("NFC", term) in hits[0].text
+
+
+@pytest.mark.parametrize("term", ["영업이익", "ガス"])
+def test_an_nfkd_query_misses_composed_korean_and_japanese(index, embedder, term):
+    # Guard of the reason query_form exists: FTS matches no row across forms for these scripts.
+    _add(index, embedder, "v3", [unicodedata.normalize("NFC", t) for t in V3_TEXTS])
+    assert index._fts_rows(fts_query(unicodedata.normalize("NFKD", term)), None, 10) == []
+
+
+def test_hybrid_search_puts_both_sides_in_query_form(index, embedder, monkeypatch):
+    from rag_engine import local
+
+    seen: list[str] = []
+    original = local.fts_query
+    monkeypatch.setattr(local, "fts_query", lambda text, **kw: seen.append(text) or original(text, **kw))
+    calls_before = len(embedder.calls)
+    _add(index, embedder, "v3", ["영업이익"])
+    hybrid_search("영업이익", index=index, embedder=embedder, filters=None, limit=1, query_form="NFKC")
+    hybrid_search("영업이익", index=index, embedder=embedder, filters=None, limit=1)
+    assert seen == [unicodedata.normalize("NFKC", "영업이익"), unicodedata.normalize("NFKD", "영업이익")]
+    queries = [c for c in embedder.calls[calls_before:] if c.startswith(SPEC.query_prefix)]
+    assert queries == [SPEC.query_prefix + unicodedata.normalize(f, "영업이익") for f in ("NFKC", "NFKD")]
+
+
+@pytest.mark.parametrize("bad", ["NFC", None, 1])
+def test_hybrid_search_refuses_an_unknown_query_form(index, embedder, bad):
+    with pytest.raises(SearchError, match="query_form"):
+        hybrid_search("x", index=index, embedder=embedder, filters=None, limit=1, query_form=bad)

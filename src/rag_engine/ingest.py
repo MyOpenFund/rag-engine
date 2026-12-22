@@ -116,7 +116,7 @@ def ingest_document(
       create or check it**: the caller calls ``store.ensure_collection(collection,
       embedder.dim)`` once per run, not once per document.
     - ``ocr`` and ``ocr_languages`` (PDF only), ``chunking_options`` and ``tokenizer`` are those
-      of :func:`rag_engine.chunking.chunk_file`. ``chunking_options`` is a v1 (default) or v2
+      of :func:`rag_engine.chunking.chunk_file`. ``chunking_options`` is a v1 (default), v2 or v3
       profile; another version label is a ``ValueError``. A profile with a token cap (v2) needs
       ``tokenizer`` (:func:`rag_engine.chunking.load_tokenizer`), refused before the file is read
       without it. Under v2 each point also carries ``context`` (the title and headings above the
@@ -159,9 +159,9 @@ def ingest_document(
             f"ingestion_date must be a non-blank ISO 8601 string or None, got {ingestion_date!r}"
         )
     version = chunking_options.version if chunking_options is not None else "v1"
-    if version not in ("v1", "v2"):
+    if version not in ("v1", "v2", "v3"):
         raise ValueError(
-            f'chunking_options.version must be "v1" or "v2", got {version!r} (document {doc_id!r})'
+            f'chunking_options.version must be "v1", "v2" or "v3", got {version!r} (document {doc_id!r})'
         )
     capped = chunking_options is not None and chunking_options.max_chunk_token_count is not None
     if capped and tokenizer is None:

@@ -68,6 +68,7 @@ from .eval import (
     load_questions,
 )
 from .eval_check import check_questions, format_check, load_catalogue
+from .search import QUERY_FORMS, QUERY_NORMALIZATION
 from .store import CollectionMismatchError, CollectionNotFoundError, QdrantStore
 
 __all__ = ["main"]
@@ -146,6 +147,15 @@ def _parser() -> argparse.ArgumentParser:
     )
     evaluation.add_argument(
         "--backend", choices=BACKENDS, help="embedding backend (default: RAG_ENGINE_BACKEND, else torch)"
+    )
+    evaluation.add_argument(
+        "--query-form",
+        choices=QUERY_FORMS,
+        default=QUERY_NORMALIZATION,
+        help=(
+            f"Unicode form the questions are put in (default {QUERY_NORMALIZATION}, for a collection "
+            "chunked with the v1 or v2 profile; NFKC for v3)"
+        ),
     )
     evaluation.add_argument("--output", metavar="FILE", help="also write the full report there, as JSON")
     evaluation.add_argument(
@@ -351,6 +361,7 @@ def _evaluate(arguments: argparse.Namespace) -> int:
                 max_limit=settings.search_max_limit,
                 bootstrap_resamples=arguments.bootstrap_resamples,
                 score_levels=arguments.score_levels,
+                query_form=arguments.query_form,
             )
         except RagEngineError:
             raise

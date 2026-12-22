@@ -31,6 +31,7 @@ from .store import CollectionLayout, QdrantStore
 
 __all__ = [
     "DATE_FILTER_MODES",
+    "QUERY_FORMS",
     "QUERY_NORMALIZATION",
     "SEARCH_MODES",
     "Hit",
@@ -43,6 +44,21 @@ __all__ = [
 #: The Unicode form a query is put in before it is embedded (``normalize_query=True``): the
 #: form the text of the chunks is embedded in (``Chunk.embedded_text``).
 QUERY_NORMALIZATION = "NFKD"
+
+#: The forms a query may be put in (``query_form``): ``"NFKD"`` for the chunks of the v1 and v2
+#: profiles, ``"NFKC"`` for those of v3 (:data:`rag_engine.chunking.UNICODE_FORMS`).
+QUERY_FORMS = ("NFKD", "NFKC")
+
+
+def _check_query_form(query_form: object, normalize_query: bool, error: type[Exception]) -> str:
+    """``query_form`` if it is one of :data:`QUERY_FORMS`, else ``error``; refused, too, when it
+    is not the default and ``normalize_query`` is off (it would be ignored)."""
+    if not isinstance(query_form, str) or query_form not in QUERY_FORMS:
+        raise error(f"query_form must be one of {', '.join(QUERY_FORMS)}, got {query_form!r}")
+    if not normalize_query and query_form != QUERY_NORMALIZATION:
+        raise error(f"query_form={query_form!r} needs normalize_query=True: the query is not normalised")
+    return query_form
+
 
 #: The ``mode`` values of :func:`search`.
 SEARCH_MODES = ("dense", "hybrid")
@@ -507,6 +523,7 @@ def search(
     mode: str = "dense",
     candidates: int = 50,
     rrf_k: int = 60,
+    query_form: str = QUERY_NORMALIZATION,
 ) -> list[Hit]:
     """Return the chunks of ``collection`` closest to ``query``, best first.
 
@@ -564,6 +581,13 @@ def search(
       for Japanese (voiced kana), Korean and Vietnamese it does not, and only an NFKD query
       is cut into the tokens the chunks were cut into. Leave it on; ``False`` is for a
       collection whose passages were embedded in another form.
+    - ``query_form``: the form ``normalize_query`` puts the query in, one of :data:`QUERY_FORMS`:
+      ``"NFKD"`` (the default) for a collection chunked with the v1 or v2 profile, ``"NFKC"`` for
+      one chunked with v3 (``ChunkingOptions.unicode_form``). The dense and the BM25 query both
+      use it. **A wrong form degrades the search silently**: an NFKD query on a v3 collection is
+      cut into jamo for Korean, and its BM25 terms miss every accented word, French included.
+      Nothing reads the form from the collection: the caller that knows its profile passes it.
+      A value other than the default with ``normalize_query=False`` is refused.
     - ``date_filter_mode``: how the date bounds of ``filters`` are applied, one of
       :data:`DATE_FILTER_MODES`; ``None`` means the default, ``"auto"``. It matters only
       when ``date_from`` or ``date_to`` is set. See "Date bounds" below.
@@ -655,6 +679,7 @@ def search(
         raise SearchError(f"filters must be a SearchFilters or None, got {type(filters).__name__}")
     if not isinstance(normalize_query, bool):
         raise SearchError(f"normalize_query must be True or False, got {normalize_query!r}")
+    form = _check_query_form(query_form, normalize_query, SearchError)
     date_mode = Settings.date_filter_mode if date_filter_mode is None else date_filter_mode
     if not isinstance(date_mode, str) or date_mode not in DATE_FILTER_MODES:
         raise SearchError(
@@ -681,11 +706,11 @@ def search(
     if hybrid and sparse is None:
         raise SearchError("mode='hybrid' needs a sparse encoder")
 
-    text = unicodedata.normalize(QUERY_NORMALIZATION, query) if normalize_query else query
+    text = unicodedata.normalize(form, query) if normalize_query else query
     if not is_searchable(text):
         # The spacing form of a diacritic is a symbol; its normalised form is a space and a mark.
         raise SearchError(
-            f"the query has no searchable character once put in {QUERY_NORMALIZATION}: it holds only "
+            f"the query has no searchable character once put in {form}: it holds only "
             "isolated accents or other marks, which become a space and a combining mark, "
             f"got {query!a}"
         )

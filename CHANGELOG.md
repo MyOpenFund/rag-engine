@@ -23,6 +23,18 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
 
 ### Added
 
+- **The v3 chunking profile: composed text for Korean, Vietnamese and Japanese.**
+  `ChunkingOptions.v3()` is `v2()` with `unicode_form="NFKC"` (new field; `UNICODE_FORMS`): the
+  NFKD text of ChunkNorris is composed again before the context and the token cap, fractions kept.
+  NFKD Korean was embedded as single jamo (23 e5 tokens for `삼성전자 영업이익`, 4 composed).
+  `ingest_document` accepts `"v3"`; `"NFKC"` is refused under `"v1"`/`"v2"`, `"NFKD"` under `"v3"`.
+  v1 and v2 chunks are unchanged, so existing collections are untouched; a v3 collection is a new
+  collection. Search it with the new `query_form="NFKC"` of `search`, `hybrid_search` and
+  `evaluate` (`QUERY_FORMS`; `rag-engine eval --query-form`), recorded in the eval report as
+  `query_normalization`. **A wrong `query_form` degrades the search silently**, on the BM25 side
+  for every accented word too (French included): the sparse tokenizer splits NFKD words at their
+  accents. The default stays NFKD.
+
 - `QdrantStore.ensure_payload_indexes(..., layout=)`: the indexes it creates follow the layout's
   `payload_indexes_on_disk` and `tenant_field` (new: the field by which most searches filter, whose
   points Qdrant stores together). Without `layout`, unchanged.

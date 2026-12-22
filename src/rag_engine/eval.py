@@ -78,7 +78,15 @@ from . import __version__
 from .config import Settings
 from .embedding import Embedder
 from .errors import RagEngineError
-from .search import QUERY_NORMALIZATION, Hit, SearchError, SearchFilters, is_searchable, search
+from .search import (
+    QUERY_NORMALIZATION,
+    Hit,
+    SearchError,
+    SearchFilters,
+    _check_query_form,
+    is_searchable,
+    search,
+)
 from .store import QdrantStore
 
 __all__ = [
@@ -1864,6 +1872,7 @@ def evaluate(
     interval_min_documents: int = DEFAULT_INTERVAL_MIN_DOCUMENTS,
     score_levels: Sequence[float] = DEFAULT_SCORE_LEVELS,
     interval_min_questions: int = DEFAULT_INTERVAL_MIN_QUESTIONS,
+    query_form: str = QUERY_NORMALIZATION,
 ) -> EvalReport:
     """Run the search for every question and score it on documents.
 
@@ -1972,7 +1981,8 @@ def evaluate(
 
     ``questions`` is a :class:`QuestionSet` (from :func:`load_questions`) or any iterable of
     :class:`Question` with distinct ids. ``collection`` must exist with the dimension of the
-    embedder; it is not checked here. ``normalize_query`` is the argument of ``search``.
+    embedder; it is not checked here. ``normalize_query`` and ``query_form`` are the arguments
+    of ``search``: ``query_form="NFKC"`` for a collection chunked with the v3 profile.
 
     Errors. :class:`EvalError`, before anything is asked, for no question, something that is
     not a ``Question``, an id used twice, a question that holds nothing to search for once
@@ -1980,7 +1990,9 @@ def evaluate(
     ``bootstrap_resamples``, ``interval_min_documents`` or ``interval_min_questions`` that is
     not an integer >= 1, a
     ``chunk_limit`` above the maximum, a ``k`` above ``chunk_limit``, a blank
-    ``collection``, a ``normalize_query`` that is not a boolean, ``score_levels`` that are
+    ``collection``, a ``normalize_query`` that is not a boolean, a ``query_form`` that is not
+    one of :data:`rag_engine.search.QUERY_FORMS` (or not the default without
+    ``normalize_query``), ``score_levels`` that are
     not distinct finite numbers (at least one), an id that is also the id the second run of
     another question is reported under. Everything else is
     raised as the search or the store raised it, at the first question that fails; no partial
@@ -2007,6 +2019,7 @@ def evaluate(
         raise EvalError(f"collection must be a non-blank string, got {collection!r}")
     if not isinstance(normalize_query, bool):
         raise EvalError(f"normalize_query must be True or False, got {normalize_query!r}")
+    form = _check_query_form(query_form, normalize_query, EvalError)
     if normalize_query:
         for question in asked:  # the search would refuse it, midway through the questions
             try:
@@ -2043,6 +2056,7 @@ def evaluate(
             limit=chunk_limit,
             max_limit=maximum,
             normalize_query=normalize_query,
+            query_form=form,
         )
         return len(hits), _rank_documents(_in_order(hits))
 
@@ -2154,7 +2168,7 @@ def evaluate(
         "backend": _backend(embedder),
         "query_prefix": embedder.spec.query_prefix,
         "normalize_query": normalize_query,
-        "query_normalization": QUERY_NORMALIZATION if normalize_query else None,
+        "query_normalization": form if normalize_query else None,
         "questions_file": getattr(questions, "path", None),
         "questions_sha256": getattr(questions, "sha256", None),
         "bootstrap_resamples": bootstrap_resamples,

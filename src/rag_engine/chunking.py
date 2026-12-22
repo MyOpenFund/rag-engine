@@ -23,6 +23,7 @@ imported inside the functions: importing this module loads neither of them.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import logging
 import os
@@ -49,6 +50,7 @@ __all__ = [
     "PDF_EXTRACT_TABLES",
     "SUPPORTED_EXTENSIONS",
     "TESSDATA_PREFIX_ENV",
+    "UNICODE_FORMS",
     "Chunk",
     "ChunkingOptions",
     "UnsupportedFormatError",
@@ -75,6 +77,10 @@ TESSDATA_PREFIX_ENV = "TESSDATA_PREFIX"
 
 #: Accepted values of :attr:`ChunkingOptions.max_headers_to_use`.
 HEADER_LEVELS: tuple[str, ...] = ("h1", "h2", "h3", "h4", "h5", "h6")
+
+#: The Unicode forms of the chunk text (:attr:`ChunkingOptions.unicode_form`): ``"NFKD"``, the
+#: form ChunkNorris writes every line in (v1, v2), and ``"NFKC"``, that text composed again (v3).
+UNICODE_FORMS: tuple[str, ...] = ("NFKD", "NFKC")
 
 # What ``PdfParser`` is built with, besides the OCR mode and languages. These are the defaults
 # of ChunkNorris 1.3.7 and 1.5.0, which production documents were parsed with; they are passed
@@ -125,7 +131,8 @@ def _written_out(text: str) -> str:
 class Chunk:
     """One piece of a document.
 
-    ``text`` is the chunk as the chunker produced it, in Unicode NFKD but for the fractions and
+    ``text`` is the chunk as the chunker produced it, in Unicode NFKD (v1, v2) or NFKD composed
+    again with NFC (v3, :attr:`ChunkingOptions.unicode_form`), but for the fractions and
     superscripts, kept as the document has them (``4¼``, ``10²``). ``page`` is the page the chunk
     starts on, as numbered by ChunkNorris (from 0), or ``None`` for a format without pages.
 
@@ -232,7 +239,7 @@ class ChunkingOptions:
       what it was ingested with. It changes nothing in the cut, and ``"v1"`` is refused when
       any of the fields above is set, so it cannot claim a v1 cut that is not; ``"v2"`` names
       every v2 cut (0.3.0 and 0.3.1 differ by ``repeat_year_row_alone``): a caller that records
-      the cut names the fields that tell them apart.
+      the cut names the fields that tell them apart. ``"v3"`` is v2 with ``unicode_form="NFKC"``.
     - ``cleanup_max_passes``: the most times ChunkNorris's markdown cleanup is run on a text
       before the ``---`` rules are applied (every profile; it changes no chunk of a text that
       needs fewer). A pass removes one level of base64 images nested in one another, so a text
@@ -241,6 +248,15 @@ class ChunkingOptions:
       costing a pass per nesting level of its whole length. Real documents need 1 or 2 passes (a
       single image whose removal leaves an indent or three line breaks needs 2), hence the
       minimum of 2: no text the cleanup settled before this bound existed is refused.
+    - ``unicode_form``: the Unicode form of the chunk text, one of :data:`UNICODE_FORMS`.
+      ``"NFKD"`` (v1, v2) is the text as ChunkNorris writes it. ``"NFKC"`` (v3) composes it again
+      (NFC), after the fractions are put back and before the context and the token cap: the
+      ``intfloat/multilingual-e5-base`` tokenizer does not compose, so NFKD Korean is cut into
+      single jamo (23 tokens for ``삼성전자 영업이익``, 4 composed), and Vietnamese and voiced kana
+      lose tokens too; Latin text gets the same e5 tokens, but not the same BM25 terms (the sparse
+      tokenizer splits at combining marks). A collection of NFKC chunks is searched with
+      ``query_form="NFKC"`` (:func:`rag_engine.search.search`). The version label follows the
+      form: ``"NFKC"`` is refused under ``"v1"`` and ``"v2"``, ``"NFKD"`` under ``"v3"``.
     """
 
     max_headers_to_use: str = "h4"
@@ -260,6 +276,7 @@ class ChunkingOptions:
     year_row_label_max_chars: int | None = None
     version: str = "v1"
     cleanup_max_passes: int = 32
+    unicode_form: str = "NFKD"
 
     @classmethod
     def v2(cls) -> ChunkingOptions:
@@ -302,6 +319,16 @@ class ChunkingOptions:
             year_row_label_max_chars=48,
             version="v2",
         )
+
+    @classmethod
+    def v3(cls) -> ChunkingOptions:
+        """The v3 profile: :meth:`v2` with the chunk text composed (``unicode_form="NFKC"``).
+
+        For Korean, Vietnamese and Japanese text, which the tokenizer of e5-base cuts into more,
+        rarer tokens in NFKD. A v3 collection is a new collection, searched with
+        ``query_form="NFKC"``; v1 and v2 collections are unchanged.
+        """
+        return dataclasses.replace(cls.v2(), unicode_form="NFKC", version="v3")
 
     def __post_init__(self) -> None:
         if self.max_headers_to_use not in HEADER_LEVELS:
@@ -377,6 +404,16 @@ class ChunkingOptions:
             )
         if not isinstance(self.version, str) or not self.version.strip():
             raise ValueError(f"version must be a non-empty string, got {self.version!r}")
+        if not isinstance(self.unicode_form, str) or self.unicode_form not in UNICODE_FORMS:
+            raise ValueError(
+                f"unicode_form must be one of {', '.join(UNICODE_FORMS)}, got {self.unicode_form!r}"
+            )
+        if self.version in ("v1", "v2") and self.unicode_form != "NFKD":
+            raise ValueError(
+                f'version "{self.version}" is NFKD text: unicode_form="NFKC" is version "v3" (use v3())'
+            )
+        if self.version == "v3" and self.unicode_form != "NFKC":
+            raise ValueError('version "v3" is NFKC text: set unicode_form="NFKC" (or use v3())')
         if self.version == "v1" and (
             self.max_chunk_token_count is not None
             or self.table_rows_per_chunk is not None
@@ -779,16 +816,25 @@ def _markdown_chunker(chunker_class, options: ChunkingOptions):
 def _to_chunks(raw_chunks, options: ChunkingOptions, title: str | None, tokenizer) -> list[Chunk]:
     """ChunkNorris chunks to :class:`Chunk` objects, applying the v2 steps the options ask for."""
     chunks: list[Chunk] = []
+    compose = options.unicode_form == "NFKC"
+    if compose and title is not None:
+        # A file name on macOS is in NFD: the title would be the one decomposed part of the context.
+        title = unicodedata.normalize("NFC", title)
     for raw in raw_chunks:
         _put_kept_text_back(raw)
         text = raw.get_text()
         if not text.strip():
             continue
+        if compose:
+            # After the fractions are put back (that step compares NFKD lines).
+            text = unicodedata.normalize("NFC", text)
         page = getattr(raw, "start_page", None)
         if not options.context_header and options.max_chunk_token_count is None:
             chunks.append(Chunk(text=text, page=page))
             continue
         headers = [h.text for h in getattr(raw, "headers", None) or []]
+        if compose:
+            headers = [unicodedata.normalize("NFC", h) for h in headers]
         chunks.extend(_v2_chunks(text, page, headers, options, title, tokenizer))
     return chunks
 

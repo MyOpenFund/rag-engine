@@ -274,6 +274,7 @@ PUBLIC_NAMES = {
         "PDF_EXTRACT_TABLES",
         "SUPPORTED_EXTENSIONS",
         "TESSDATA_PREFIX_ENV",
+        "UNICODE_FORMS",
         "Chunk",
         "ChunkingOptions",
         "UnsupportedFormatError",
@@ -286,6 +287,7 @@ PUBLIC_NAMES = {
     "rag_engine.ingest": {"IngestResult", "ingest_document"},
     "rag_engine.search": {
         "DATE_FILTER_MODES",
+        "QUERY_FORMS",
         "QUERY_NORMALIZATION",
         "SEARCH_MODES",
         "Hit",

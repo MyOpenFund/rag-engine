@@ -32,6 +32,7 @@ from rag_engine.embedding import FakeEmbedder
 from rag_engine.errors import RagEngineError
 from rag_engine.schema import point_id
 from rag_engine.search import (
+    QUERY_FORMS,
     QUERY_NORMALIZATION,
     Hit,
     SearchError,
@@ -1161,3 +1162,38 @@ def test_is_searchable_can_look_at_the_normalised_form(store, embedder, mark):
     with pytest.raises(SearchError):
         run(store, embedder, query=mark)
     assert run(store, embedder, query=mark, normalize_query=False)
+
+
+# --------------------------------------------------------------------------------------
+# query_form: NFKC for collections of the v3 profile
+# --------------------------------------------------------------------------------------
+
+
+def test_the_query_forms():
+    assert QUERY_FORMS == ("NFKD", "NFKC")
+
+
+@pytest.mark.parametrize("query", COMPOSED_QUERIES)
+def test_query_form_nfkc_embeds_the_composed_query(store, embedder, query):
+    decomposed = unicodedata.normalize("NFKD", query)
+    run(store, embedder, query=decomposed, query_form="NFKC")
+    assert embedder.calls == [SEARCH_SPEC.query_prefix + unicodedata.normalize("NFKC", query)]
+
+
+@pytest.mark.parametrize("bad", ["NFC", "NFD", "nfkc", "", None, 1, True])
+def test_an_unknown_query_form_is_refused(store, embedder, bad):
+    with pytest.raises(SearchError, match="query_form must be one of NFKD, NFKC"):
+        run(store, embedder, query_form=bad)
+    assert embedder.calls == []
+
+
+def test_query_form_nfkc_needs_normalisation(store, embedder):
+    with pytest.raises(SearchError, match="needs normalize_query=True"):
+        run(store, embedder, query_form="NFKC", normalize_query=False)
+    assert embedder.calls == []
+    run(store, embedder, normalize_query=False, query_form="NFKD")  # the default, accepted
+
+
+def test_a_refused_query_names_the_form_it_was_put_in(store, embedder):
+    with pytest.raises(SearchError, match="once put in NFKC"):
+        run(store, embedder, query="\u00a8", query_form="NFKC")
