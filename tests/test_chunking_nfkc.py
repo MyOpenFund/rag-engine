@@ -213,3 +213,13 @@ def test_section_points_under_v3_encode_the_composed_embedded_text():
         assert unicodedata.is_normalized("NFC", text) and "영업" in text and "41⁄4" in text
     assert [c.removeprefix("passage: ") for c in embedder.calls] == sparse.calls
     assert all(unicodedata.is_normalized("NFC", p["text"]) for p in points.payloads)
+
+
+@needs_chunknorris
+def test_the_v3_title_keeps_its_fractions_and_an_equal_first_heading_is_dropped():
+    title = "Taux 4¼ CO²"
+    text = f"# {title}\n\n## 영업 실적\n\n" + " ".join([KOREAN] * 12) + "\n"
+    options = dataclasses.replace(ChunkingOptions.v3(), min_chunk_word_count=0)
+    for chunk in chunk_markdown(text, options=options, title=title, tokenizer=FakeTokenizer()):
+        assert chunk.context.count("Taux 4¼ CO²") == 1, chunk.context
+        assert "41⁄4" not in chunk.context

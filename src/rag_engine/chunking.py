@@ -257,7 +257,9 @@ class ChunkingOptions:
       tokenizer splits at combining marks). A collection of NFKC chunks is searched with
       ``query_form="NFKC"`` (:func:`rag_engine.search.search`). The version label follows the
       form: ``"NFKC"`` is accepted under ``"v3"`` only, and ``"v3"`` needs ``"NFKC"``, the
-      context header and a token cap. The title is put in NFKC too.
+      context header and a token cap. The title is put in NFKC too, fractions and superscripts
+      kept. A label other than ``"v1"``, ``"v2"`` and ``"v3"`` is free and always NFKD text
+      (``ingest_document`` refuses it).
     """
 
     max_headers_to_use: str = "h4"
@@ -827,7 +829,9 @@ def _to_chunks(raw_chunks, options: ChunkingOptions, title: str | None, tokenize
         # NFKC, the form the rest of the context ends in (ChunkNorris's NFKD, composed): a file
         # name in NFD (macOS) or with compatibility characters (㈜, full-width digits) otherwise
         # keeps a form no query is put in, and a first heading equal to it is not dropped.
-        title = unicodedata.normalize("NFKC", title)
+        # The fractions and superscripts are kept, as in the text (_patch_markdown_line).
+        parts = _NUMBER_CHARACTER.split(title)
+        title = "".join(p if i % 2 else unicodedata.normalize("NFKC", p) for i, p in enumerate(parts))
     for raw in raw_chunks:
         _put_kept_text_back(raw)
         text = raw.get_text()
