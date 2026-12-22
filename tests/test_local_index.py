@@ -410,12 +410,13 @@ def test_an_empty_batch_writes_nothing_and_close_twice_is_harmless(tmp_path):
 def test_add_from_another_thread_works_where_sqlite_checks_the_thread(tmp_path, embedder, monkeypatch):
     # macOS builds SQLite THREADSAFE=2, and qdrant-client then opens its storage with
     # check_same_thread=True. Simulate that on any platform: the flag must override it.
+    # qdrant-client 1.21 reads sqlite3.threadsafety (1 there); up to 1.20 it kept the answer in
+    # a class attribute, which 1.21 no longer has (raising=False).
     from qdrant_client.local.persistence import CollectionPersistence
 
-    monkeypatch.setattr(CollectionPersistence, "CHECK_SAME_THREAD", True)
+    monkeypatch.setattr(sqlite3, "threadsafety", 1)
+    monkeypatch.setattr(CollectionPersistence, "CHECK_SAME_THREAD", True, raising=False)
     with LocalIndex(tmp_path / "i", collection=COLLECTION, dim=SPEC.dim) as opened:
-        assert opened.store.client._client.force_disable_check_same_thread is True
-        assert CollectionPersistence.CHECK_SAME_THREAD is False
         errors: list[BaseException] = []
 
         def work():
