@@ -714,13 +714,19 @@ def _parse_markdown(parser_class, text: str):
     """``parser_class().parse_string`` of ``text``, no word dropped (:func:`_markdown_for_parser`).
 
     The rules are looked for in the text cleaned up as ``parse_string`` cleans it (stripped, runs
-    of blank lines shortened, base64 images removed), where the parser finds them. When none
-    applies, ``text`` itself is parsed, unchanged; otherwise the changed text, which
-    ``parse_string`` cleans again without changing it.
+    of blank lines shortened, base64 images removed), where the parser finds them. The cleanup is
+    repeated until it changes nothing: ``cleanup_string`` removes each base64 image once, so an
+    image cut in two by another one (``data:image/pngdata:image/png;base64,A;base64,B``) is whole
+    again after a pass, and ``parse_string``'s own cleanup would remove it from a string the rules
+    were not checked on (a ``---`` behind it then reads as front matter). When the text cleans in
+    one pass and no rule applies, ``text`` itself is parsed, unchanged; otherwise the changed
+    text, which ``parse_string`` cleans again without changing it.
     """
-    cleaned = parser_class.cleanup_string(text)
+    once = cleaned = parser_class.cleanup_string(text)
+    while (again := parser_class.cleanup_string(cleaned)) != cleaned:
+        cleaned = again
     changed = _markdown_for_parser(cleaned)
-    return parser_class().parse_string(text if changed == cleaned else changed)
+    return parser_class().parse_string(text if changed == once else changed)
 
 
 def _check_tokenizer(options: ChunkingOptions, tokenizer: object) -> None:

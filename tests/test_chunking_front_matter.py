@@ -321,3 +321,65 @@ def test_preprocessing_is_linear_on_pathological_input(text):
     start = time.perf_counter()
     _markdown_for_parser(text)
     assert time.perf_counter() - start < 1.0
+
+
+# --- Backlog 8k: base64 images nested in one another --------------------------------------------
+
+#: ``cleanup_string`` removes each base64 image once: a URI cut in two by another one is whole
+#: again after the first pass, and ``parse_string`` cleans the string it is given a second time.
+NESTED_URI = "data:image/pngdata:image/png;base64,AAAA;base64,BBBB"
+NESTED_TWICE = "data:image/pngdata:image/pngdata:image/png;base64,AAAA;base64,BBBB;base64,CCCC"
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize("uri", [NESTED_URI, NESTED_TWICE], ids=["nested", "nested-twice"])
+@pytest.mark.parametrize(
+    "rest",
+    ["", "Intro x ray\n---GLUED gamma\n"],
+    ids=["alone", "with-a-glued-rule"],
+)
+def test_a_nested_base64_image_before_a_rule_keeps_the_first_page(profile, uri, rest):
+    text = f"{uri}---\npage one alpha\n---\npage two beta\n{rest}"
+    chunks = _chunk(text, profile)
+    assert _missing_words(text.replace(uri, ""), chunks) == []
+    assert not any("base64" in chunk.text for chunk in chunks)
+
+
+@pytest.mark.parametrize("uri", [NESTED_URI, NESTED_TWICE], ids=["nested", "nested-twice"])
+def test_the_parser_gets_a_text_its_cleanup_leaves_unchanged(uri, monkeypatch):
+    from chunknorris.parsers import MarkdownParser
+
+    from rag_engine.chunking import _parse_markdown
+
+    seen: list[str] = []
+    original = MarkdownParser.parse_string
+
+    def spy(self, md_string):
+        seen.append(md_string)
+        return original(self, md_string)
+
+    monkeypatch.setattr(MarkdownParser, "parse_string", spy)
+    _parse_markdown(MarkdownParser, f"Intro {uri} alpha\n---\nbeta\n")
+    assert len(seen) == 1 and MarkdownParser.cleanup_string(seen[0]) == seen[0]
+
+
+def test_random_nested_base64_images_lose_no_word():
+    rng = random.Random(8)
+    for _ in range(300):
+        parts: list[str] = []
+        for index in range(rng.randint(1, 6)):
+            uri = "data:image/png;base64,QUJD"
+            for _ in range(rng.randint(0, 3)):
+                # Cut the URI after its media type and put a whole URI in the cut.
+                cut = len("data:image/png")
+                uri = uri[:cut] + uri + uri[cut:]
+            parts.append(rng.choice([uri, f"word{index}"]))
+            # A separator after each part: base64 letters would run on into a glued word.
+            parts.append(rng.choice([" ", "\n", "---", "\n---\n", "\n\n\n"]))
+        text = "".join(parts)
+        expected = re.sub(r"data:image/png;base64,QUJD", " ", text)
+        while "data:image/png;base64,QUJD" in expected:
+            expected = re.sub(r"data:image/png;base64,QUJD", " ", expected)
+        expected_words = {w for w in _words(expected) if w.startswith("word")}
+        for profile in PROFILES:
+            assert _missing_words(" ".join(sorted(expected_words)), _chunk(text, profile)) == [], text
