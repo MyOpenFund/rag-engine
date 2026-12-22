@@ -35,8 +35,12 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
   `cleanup_string` removes each base64 image once, so `data:image/pngdata:image/png;base64,A;base64,B`
   left a whole image behind, which `parse_string`'s own cleanup then removed: a `---` right after
   it opened a YAML header and the text up to the next `---` was lost. The cleanup is now repeated
-  until it changes nothing before the `---` rules are applied; the leftover image is removed too.
-  Only texts with such nested images chunk differently.
+  until it changes nothing before the `---` rules are applied, at most
+  `ChunkingOptions.cleanup_max_passes` times (new, default 32; a text that needs more, images nested
+  deeper than that, is refused with a `ValueError`); the leftover image is removed too. Texts that
+  one cleanup pass does not settle chunk differently: a nested image, or a single image whose
+  removal leaves whitespace at an end or three line breaks (an indented line after it may lose
+  its indent). No word is lost either way.
 - **Fractions and superscripts are no longer glued to the number before them** (every format, v1 and
   v2, `LocalIndex` included): ChunkNorris puts each line in Unicode NFKD, so the Fed's "4¼ to 4½
   percent" was stored and served as "41⁄4 to 41⁄2 percent", and "10²" as "102". `Chunk.text` and

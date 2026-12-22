@@ -233,6 +233,12 @@ class ChunkingOptions:
       any of the fields above is set, so it cannot claim a v1 cut that is not; ``"v2"`` names
       every v2 cut (0.3.0 and 0.3.1 differ by ``repeat_year_row_alone``): a caller that records
       the cut names the fields that tell them apart.
+    - ``cleanup_max_passes``: the most times ChunkNorris's markdown cleanup is run on a text
+      before the ``---`` rules are applied (every profile; it changes no chunk of a text that
+      needs fewer). A pass removes one level of base64 images nested in one another, so a text
+      that needs more passes is refused (``ValueError``) instead of being parsed on a string the
+      rules were not checked on, which could lose a page; the bound also keeps a crafted text from
+      costing a pass per nesting level of its whole length. Real documents need 1 or 2 passes.
     """
 
     max_headers_to_use: str = "h4"
@@ -251,6 +257,7 @@ class ChunkingOptions:
     year_row_label_max_words: int | None = None
     year_row_label_max_chars: int | None = None
     version: str = "v1"
+    cleanup_max_passes: int = 32
 
     @classmethod
     def v2(cls) -> ChunkingOptions:
@@ -304,6 +311,7 @@ class ChunkingOptions:
             ("max_chunk_word_count", 1),
             ("hard_max_chunk_word_count", 1),
             ("min_chunk_word_count", 0),
+            ("cleanup_max_passes", 1),
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
@@ -515,10 +523,12 @@ def chunk_file(
 
     try:
         if ext == ".pptx":
-            document = _parse_markdown(MarkdownParser, _pptx_to_markdown(filepath))
+            document = _parse_markdown(
+                MarkdownParser, _pptx_to_markdown(filepath), options.cleanup_max_passes
+            )
         elif ext in (".txt", ".md"):
             # MarkdownParser.parse_file is strict about the encoding; the text is read here.
-            document = _parse_markdown(MarkdownParser, _read_text(filepath))
+            document = _parse_markdown(MarkdownParser, _read_text(filepath), options.cleanup_max_passes)
         elif ext == ".pdf":
             use_ocr = ("auto" if ocr_available() else "never") if ocr == "auto" else ocr
             if use_ocr != "never":
@@ -592,7 +602,9 @@ def chunk_markdown(
         raise _missing_dependency(error) from error
     _patch_markdown_line(MarkdownLine)
     try:
-        raw_chunks = _markdown_chunker(MarkdownChunker, options).chunk(_parse_markdown(MarkdownParser, text))
+        raw_chunks = _markdown_chunker(MarkdownChunker, options).chunk(
+            _parse_markdown(MarkdownParser, text, options.cleanup_max_passes)
+        )
     except TextNotFoundException:
         return []
     return _to_chunks(raw_chunks, options, title, tokenizer)
@@ -710,7 +722,7 @@ def _markdown_for_parser(text: str) -> str:
     return "\n".join(out)
 
 
-def _parse_markdown(parser_class, text: str):
+def _parse_markdown(parser_class, text: str, max_passes: int = 32):
     """``parser_class().parse_string`` of ``text``, no word dropped (:func:`_markdown_for_parser`).
 
     The rules are looked for in the text cleaned up as ``parse_string`` cleans it (stripped, runs
@@ -718,12 +730,22 @@ def _parse_markdown(parser_class, text: str):
     repeated until it changes nothing: ``cleanup_string`` removes each base64 image once, so an
     image cut in two by another one (``data:image/pngdata:image/png;base64,A;base64,B``) is whole
     again after a pass, and ``parse_string``'s own cleanup would remove it from a string the rules
-    were not checked on (a ``---`` behind it then reads as front matter). When the text cleans in
-    one pass and no rule applies, ``text`` itself is parsed, unchanged; otherwise the changed
-    text, which ``parse_string`` cleans again without changing it.
+    were not checked on (a ``---`` behind it then reads as front matter). A single image can need
+    a second pass too, when its removal leaves whitespace at an end or three line breaks. When the
+    text cleans in one pass and no rule applies, ``text`` itself is parsed, unchanged; otherwise
+    the changed text, which ``parse_string`` cleans again without changing it. ``ValueError``
+    when ``max_passes`` passes do not settle the text (``ChunkingOptions.cleanup_max_passes``).
     """
     once = cleaned = parser_class.cleanup_string(text)
+    passes = 1
     while (again := parser_class.cleanup_string(cleaned)) != cleaned:
+        passes += 1
+        if passes > max_passes:
+            raise ValueError(
+                f"the markdown cleanup does not settle in {max_passes} passes (cleanup_max_passes): "
+                "base64 images nested deeper than that; the text is refused rather than parsed on a "
+                "string the front-matter rules were not checked on"
+            )
         cleaned = again
     changed = _markdown_for_parser(cleaned)
     return parser_class().parse_string(text if changed == once else changed)
