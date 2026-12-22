@@ -879,9 +879,12 @@ def _patch_markdown_line(line_class) -> None:
 
 def _put_kept_text_back(raw) -> None:
     """Give the lines of the ChunkNorris chunk ``raw``, now cut, their text with its fractions and
-    superscripts (:func:`_patch_markdown_line`). A line may be in several chunks (a heading)."""
+    superscripts (:func:`_patch_markdown_line`). A line may be in several chunks (a heading). One
+    whose text was changed since it was made keeps the changed text."""
     for line in (*(getattr(raw, "headers", None) or ()), *(getattr(raw, "content", None) or ())):
-        line.text = line.__dict__.get(_KEPT_TEXT, line.text)
+        kept = line.__dict__.get(_KEPT_TEXT)
+        if kept is not None and _written_out(kept) == line.text:
+            line.text = kept
 
 
 # ---------------------------------------------------------------------------

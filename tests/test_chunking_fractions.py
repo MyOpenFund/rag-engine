@@ -9,9 +9,11 @@ import importlib.util
 import random
 import unicodedata
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
+from rag_engine import chunking
 from rag_engine.chunking import Chunk, ChunkingOptions, chunk_file, chunk_markdown
 from rag_engine.coverage import missing_lines
 
@@ -156,3 +158,31 @@ def test_other_users_of_the_library_see_its_own_text():
     chunk_markdown(FOMC)
     assert MarkdownLine.__init__ is init  # patched once
     assert MarkdownLine(text=" 4¼ é ", line_idx=0).text == nfkd("4¼ é")
+
+
+def _line_class(form: str):
+    """A ``MarkdownLine`` of a library that puts its lines in ``form``, patched as the real one."""
+
+    class Line:
+        def __init__(self, text):
+            self.text = unicodedata.normalize(form, text.strip())
+
+    chunking._patch_markdown_line(Line)
+    return Line
+
+
+def test_a_line_the_library_changed_later_keeps_the_change():
+    line_class = _line_class("NFKD")
+    heading, changed, untouched = (line_class(text) for text in ("# 4½%", "| 4¼ percent |", "up to 4¼"))
+    changed.text = changed.text.strip("| ")
+    chunk = SimpleNamespace(headers=[heading], content=[changed, untouched])
+    for _ in range(2):  # a line may be in several chunks
+        chunking._put_kept_text_back(chunk)
+        assert [line.text for line in (heading, changed, untouched)] == ["# 4½%", "41⁄4 percent", "up to 4¼"]
+
+
+def test_a_library_with_another_normalisation_keeps_its_own_text():
+    line = _line_class("NFKC")("Orléans, 4¼ percent")
+    assert vars(line) == {"text": "Orléans, 41⁄4 percent"}  # nothing is remembered beside it
+    chunking._put_kept_text_back(SimpleNamespace(headers=None, content=[line]))
+    assert line.text == "Orléans, 41⁄4 percent"

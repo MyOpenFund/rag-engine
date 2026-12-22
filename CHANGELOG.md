@@ -55,9 +55,11 @@ contexts, coverage): no re-ingestion. The gate's two fixes act only on a section
 Fractions and superscripts change the stored `text` and `context` alone. Documents are cut at the same
 places and `Chunk.embedded_text` still writes these characters out as NFKD does, so ids, dense vectors
 and BM25 terms are the ones of before, the labels `v1` and `v2` keep their meaning, and points ingested
-before and after may share a collection. (One exception: under v2, a title given by the caller that
-itself holds such a character is now embedded written out.) A point already stored keeps its text until
-its document is ingested again.
+before and after may share a collection. Two exceptions, under v2 only: a title given by the caller that
+itself holds such a character is now embedded written out, and a run without spaces longer than the
+token cap that holds one is cut at other places than before, which can change its number of chunks (6,000
+characters: one more or one less). A point already stored keeps its text until its document is ingested
+again.
 Existing collections keep working and keep their placement: the new defaults apply to a collection,
 or a payload index, being created.
 
