@@ -197,7 +197,7 @@ def _parsed(text: str) -> str:
 
     from rag_engine.chunking import _parse_markdown
 
-    return _parse_markdown(MarkdownParser, text).to_string()
+    return _parse_markdown(MarkdownParser, text, 32).to_string()
 
 
 YAML_HEADER = "---\ntitle: Foxtrot Annual Report\ntags: alpha, bravo\n---\nIndia body paragraph here.\n"
@@ -367,7 +367,7 @@ def test_the_parser_gets_a_text_its_cleanup_leaves_unchanged(text, monkeypatch):
         return original(self, md_string)
 
     monkeypatch.setattr(MarkdownParser, "parse_string", spy)
-    _parse_markdown(MarkdownParser, text)
+    _parse_markdown(MarkdownParser, text, 32)
     assert len(seen) == 1 and MarkdownParser.cleanup_string(seen[0]) == seen[0]
 
 
@@ -387,7 +387,7 @@ def test_nesting_deeper_than_cleanup_max_passes_is_refused(profile):
     assert _missing_words("page one alpha page two beta", _chunk(text, profile, loose)) == []
 
 
-@pytest.mark.parametrize("bad", [0, -1, True, 1.5, "32", None])
+@pytest.mark.parametrize("bad", [1, 0, -1, True, 1.5, "32", None])
 def test_cleanup_max_passes_is_an_integer_of_at_least_one(bad):
     with pytest.raises(ValueError, match="cleanup_max_passes"):
         ChunkingOptions(cleanup_max_passes=bad)
@@ -404,7 +404,7 @@ def test_deep_nesting_is_refused_in_bounded_time():
     text = _nested(5_000) + "---\npage one\n---\npage two\n"
     start = time.perf_counter()
     with pytest.raises(ValueError, match="cleanup_max_passes"):
-        _parse_markdown(MarkdownParser, text)
+        _parse_markdown(MarkdownParser, text, 32)
     assert time.perf_counter() - start < 2.0
 
 

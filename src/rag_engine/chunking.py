@@ -238,7 +238,9 @@ class ChunkingOptions:
       needs fewer). A pass removes one level of base64 images nested in one another, so a text
       that needs more passes is refused (``ValueError``) instead of being parsed on a string the
       rules were not checked on, which could lose a page; the bound also keeps a crafted text from
-      costing a pass per nesting level of its whole length. Real documents need 1 or 2 passes.
+      costing a pass per nesting level of its whole length. Real documents need 1 or 2 passes (a
+      single image whose removal leaves an indent or three line breaks needs 2), hence the
+      minimum of 2: no text the cleanup settled before this bound existed is refused.
     """
 
     max_headers_to_use: str = "h4"
@@ -311,7 +313,7 @@ class ChunkingOptions:
             ("max_chunk_word_count", 1),
             ("hard_max_chunk_word_count", 1),
             ("min_chunk_word_count", 0),
-            ("cleanup_max_passes", 1),
+            ("cleanup_max_passes", 2),
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
@@ -484,7 +486,8 @@ def chunk_file(
     the values production documents were chunked with. ``tokenizer`` is needed when
     ``options.max_chunk_token_count`` is set (``ValueError`` without), and ignored otherwise;
     see :func:`chunk_markdown`. The context of a chunk then starts with the file's name, without
-    its extension.
+    its extension. ``ValueError`` too for a text whose base64 images are nested deeper than
+    ``options.cleanup_max_passes`` allows (markdown, text and slides).
 
     Chunks whose text is empty or whitespace are left out. A document with no extractable text
     (an empty file, a scanned PDF read without OCR) gives ``[]``.
@@ -572,6 +575,8 @@ def chunk_markdown(
     ``options`` as in :func:`chunk_file` (``None``: v1). ``tokenizer`` is any object with an
     ``encode(text) -> list`` method (see :func:`load_tokenizer`); it is required when
     ``options.max_chunk_token_count`` is set, and ``ValueError`` is raised without it.
+    ``ValueError`` too for a text whose base64 images are nested deeper than
+    ``options.cleanup_max_passes`` allows.
 
     With a token cap, no chunk has more than ``max_chunk_token_count`` tokens once embedded
     (:attr:`Chunk.embedded_text`, the tokenizer's special tokens included). A chunk under the cap
@@ -722,7 +727,7 @@ def _markdown_for_parser(text: str) -> str:
     return "\n".join(out)
 
 
-def _parse_markdown(parser_class, text: str, max_passes: int = 32):
+def _parse_markdown(parser_class, text: str, max_passes: int):
     """``parser_class().parse_string`` of ``text``, no word dropped (:func:`_markdown_for_parser`).
 
     The rules are looked for in the text cleaned up as ``parse_string`` cleans it (stripped, runs

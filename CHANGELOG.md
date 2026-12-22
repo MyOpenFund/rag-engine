@@ -36,7 +36,7 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
   left a whole image behind, which `parse_string`'s own cleanup then removed: a `---` right after
   it opened a YAML header and the text up to the next `---` was lost. The cleanup is now repeated
   until it changes nothing before the `---` rules are applied, at most
-  `ChunkingOptions.cleanup_max_passes` times (new, default 32; a text that needs more, images nested
+  `ChunkingOptions.cleanup_max_passes` times (new, default 32, at least 2; a text that needs more, images nested
   deeper than that, is refused with a `ValueError`); the leftover image is removed too. Texts that
   one cleanup pass does not settle chunk differently: a nested image, or a single image whose
   removal leaves whitespace at an end or three line breaks (an indented line after it may lose

@@ -681,6 +681,7 @@ Every format is turned into markdown and split by the same chunker. Its sizes, c
 | `max_chunk_word_count` | `200` | Soft maximum: a longer chunk is split only where it has deeper headers. |
 | `hard_max_chunk_word_count` | `400` | Hard maximum: a longer chunk is always split. |
 | `min_chunk_word_count` | `15` | A chunk with fewer words is dropped. |
+| `cleanup_max_passes` | `32` | The most passes of ChunkNorris's markdown cleanup a text may need (at least 2): each removes one level of base64 images nested in one another, and a text that needs more is refused with a `ValueError` rather than parsed on a string the `---` rules were not checked on. |
 
 The defaults are the values the old engine ran with (ChunkNorris's own defaults), and `chunk_file` passes them to ChunkNorris by name, as it does for the PDF parser's options (tables extracted, headers detected; the `PDF_*` constants of the module). One collection should be ingested with one way of cutting documents. The id of a point does not depend on the text of its chunk: it comes from the `doc_id`, the page and the position of the chunk. So when a document is ingested again after the cut changed, the points with the same (page, index) are overwritten with a different text and vector, and the (page, index) pairs that only the old cut produced remain as stale points. Nothing detects it: **a change of chunking requires a clean re-ingestion of the document set** (its old points removed first, or a new collection). This holds for the options above, and it is why:
 
