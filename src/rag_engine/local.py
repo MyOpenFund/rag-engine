@@ -37,7 +37,7 @@ from typing import Any
 import numpy as np
 from qdrant_client import models
 
-from .chunking import Chunk
+from .chunking import Chunk, _written_out
 from .embedding import Embedder
 from .schema import date_interval, page_for_id, point_id
 from .search import (
@@ -370,7 +370,8 @@ class LocalIndex:
 
         The text is stored as given: no normalisation, no trimming. The chunker already gives it
         in NFKD, the form :func:`hybrid_search` puts the query in; a caller that builds chunks
-        itself is to do the same.
+        itself is to do the same. The fractions and superscripts it keeps (``4¼``) are served as
+        given and indexed by FTS as NFKD writes them (``41⁄4``), the form the query has.
 
         Each chunk is stored with ``{"doc_id": doc_id, **payload}`` plus ``chunk_number``,
         ``text``, ``context`` (when the chunk has one), ``page`` (when it has one), and
@@ -425,13 +426,17 @@ class LocalIndex:
             if chunk.context is not None:
                 full["context"] = chunk.context
             ident = point_id(doc_id, page_for_id(chunk.page), number)
-            encoded = json.dumps(common, ensure_ascii=False, allow_nan=False)
+            # FTS indexes the written-out form; a text or a context it changes is kept beside it.
+            given = {"text": chunk.text, "context": chunk.context}
+            indexed = {name: value and _written_out(value) for name, value in given.items()}
+            kept = {name: value for name, value in given.items() if value != indexed[name]}
+            encoded = json.dumps({**common, **kept}, ensure_ascii=False, allow_nan=False)
             # SQLite stores UTF-8: a lone surrogate would fail its insert after the Qdrant write.
             for name, value in (("text", chunk.text), ("context", chunk.context), ("payload", encoded)):
                 if value is not None and not _encodable(value):
                     raise _unencodable(doc_id, f"the {name} of chunk {number}")
             points.append(models.PointStruct(id=ident, vector=vector.tolist(), payload=full))
-            rows.append((ident, doc_id, ident, chunk.text, chunk.context, encoded))
+            rows.append((ident, doc_id, ident, indexed["text"], indexed["context"], encoded))
         idents = [point.id for point in points]
         with self._lock:
             self.store.upsert(self.collection, points)
@@ -535,9 +540,11 @@ def _count(name: str, value: object) -> int:
 
 
 def _row_hit(row: _Row, score: float) -> Hit:
-    payload = {**row.payload, "text": row.text}
+    # A text or a context of the payload is the one given, where the indexed one differs.
+    payload = {**row.payload}
+    payload.setdefault("text", row.text)
     if row.context is not None:
-        payload["context"] = row.context
+        payload.setdefault("context", row.context)
     fields = {name: payload.get(name) for name in _PAYLOAD_FIELDS}
     return Hit(score=score, point_id=row.chunk_id, payload=payload, **fields)
 

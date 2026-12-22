@@ -21,7 +21,7 @@ How a line is held:
 
 Counting occurrences, rather than testing containment, keeps a lost line from being masked by the
 same words elsewhere (a table of contents line and the table row that repeats it). Both sides are
-compared after the same folding: Unicode NFKD (the chunker stores its text in NFKD), combining
+compared after the same folding: Unicode NFKD (the chunker puts its text in NFKD), combining
 marks removed, case folded, then words and numbers one space apart, so Markdown markup, spacing
 and accents do not count.
 

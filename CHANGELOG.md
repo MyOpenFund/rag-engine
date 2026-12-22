@@ -31,6 +31,11 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
 
 ### Fixed
 
+- **Fractions and superscripts are no longer glued to the number before them** (every format, v1 and
+  v2, `LocalIndex` included): ChunkNorris puts each line in Unicode NFKD, so the Fed's "4¼ to 4½
+  percent" was stored and served as "41⁄4 to 41⁄2 percent", and "10²" as "102". `Chunk.text` and
+  `Chunk.context`, so the payloads, now keep these characters. Only what is stored changes: see
+  *Compatibility*.
 - **The coverage gate no longer refuses filings that lost nothing.** A line short of its count is
   checked a second time by place: the gate overrules the count when the chunks, read in document
   order, skip no line. The count alone refused 783 of 16,037 real 10-Ks, most of them whole: a paragraph repeated
@@ -45,8 +50,16 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
 
 ### Compatibility
 
-The points of a filing that passed the gate are unchanged (ids, texts, contexts, coverage): no
-re-ingestion. Both fixes act only on a section the gate would have refused.
+But for the characters below, the points of a filing that passed the gate are unchanged (ids, texts,
+contexts, coverage): no re-ingestion. The gate's two fixes act only on a section it would have refused.
+Fractions and superscripts change the stored `text` and `context` alone. Documents are cut at the same
+places and `Chunk.embedded_text` still writes these characters out as NFKD does, so ids, dense vectors
+and BM25 terms are the ones of before, the labels `v1` and `v2` keep their meaning, and points ingested
+before and after may share a collection. Two exceptions, under v2 only: a title given by the caller that
+itself holds such a character is now embedded written out, and a run without spaces longer than the
+token cap that holds one is cut at other places than before, which can change its number of chunks (6,000
+characters: one more or one less). A point already stored keeps its text until its document is ingested
+again.
 Existing collections keep working and keep their placement: the new defaults apply to a collection,
 or a payload index, being created.
 

@@ -119,12 +119,16 @@ def _install_stubs(monkeypatch, *, with_line_spacing=True):
     parsers.PdfParser = pdf_parser
     for name in ("CSVParser", "DocxParser", "ExcelParser", "MarkdownParser"):
         setattr(parsers, name, make_parser(name))
+    core = types.ModuleType("chunknorris.core")
+    core.__path__ = []
+    components = types.ModuleType("chunknorris.core.components")
+    components.MarkdownLine = type("MarkdownLine", (), {})
     exceptions = types.ModuleType("chunknorris.exceptions")
     exceptions.TextNotFoundException = StubTextNotFound
     markitdown = types.ModuleType("markitdown")
     markitdown.MarkItDown = MarkItDown
 
-    for module in (root, chunkers, parsers, exceptions, markitdown):
+    for module in (root, chunkers, core, components, parsers, exceptions, markitdown):
         monkeypatch.setitem(sys.modules, module.__name__, module)
     stubs.pdf_parser = pdf_parser
     return stubs
@@ -134,6 +138,8 @@ def _install_stubs(monkeypatch, *, with_line_spacing=True):
 CHUNKNORRIS_MODULES = (
     "chunknorris",
     "chunknorris.chunkers",
+    "chunknorris.core",
+    "chunknorris.core.components",
     "chunknorris.exceptions",
     "chunknorris.parsers",
 )
@@ -827,6 +833,14 @@ def test_a_pdf_parser_without_the_private_method_gives_a_warning_not_a_crash(mon
     (record,) = caplog.records
     assert record.levelno == logging.WARNING
     assert "_get_line_spacing" in record.getMessage()
+
+
+@pytest.mark.parametrize("name", ["a.pdf", "a.md"])
+def test_a_library_without_markdown_line_is_refused(stubs, monkeypatch, tmp_path, name):
+    """Without it, ``4¼`` would be stored as ``41⁄4`` again, unnoticed."""
+    monkeypatch.delattr(sys.modules["chunknorris.core.components"], "MarkdownLine")
+    with pytest.raises(ImportError, match="MarkdownLine"):
+        chunk_file(_file(tmp_path, name))
 
 
 # ---------------------------------------------------------------------------

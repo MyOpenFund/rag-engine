@@ -23,9 +23,11 @@ imported inside the functions: importing this module loads neither of them.
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -100,13 +102,32 @@ _INSTALL_HINT = "document parsing needs the ingest extra: pip install 'myopenfun
 
 _patch_warning_logged = False
 
+#: The fractions and superscripts of Unicode. NFKD, the form ChunkNorris puts every line in, writes
+#: them as plain digits, which run into the number before them: ``4¼`` becomes ``41⁄4`` and ``10²``
+#: becomes ``102``. ``Chunk.text`` and ``Chunk.context`` keep them (:func:`_patch_markdown_line`).
+_NUMBER_CHARACTERS = "¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅟↉⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ"
+_NUMBER_CHARACTER = re.compile(f"([{_NUMBER_CHARACTERS}])")
+_WRITTEN_OUT = str.maketrans({c: unicodedata.normalize("NFKD", c) for c in _NUMBER_CHARACTERS})
+#: Where a ``MarkdownLine`` keeps its text with these characters (set only on a line that has one).
+_KEPT_TEXT = "_rag_engine_kept_text"
+
+
+def _written_out(text: str) -> str:
+    """``text`` with its fractions and superscripts as NFKD writes them (``4¼`` gives ``41⁄4``).
+
+    The form the cut, the embedding and the lexical indexes work on, as before ``text`` kept them:
+    neither the chunks nor their vectors depend on whether a collection's text was repaired.
+    """
+    return text.translate(_WRITTEN_OUT)
+
 
 @dataclass(frozen=True)
 class Chunk:
     """One piece of a document.
 
-    ``text`` is the chunk as the chunker produced it. ``page`` is the page the chunk starts on,
-    as numbered by ChunkNorris (from 0), or ``None`` for a format without pages.
+    ``text`` is the chunk as the chunker produced it, in Unicode NFKD but for the fractions and
+    superscripts, kept as the document has them (``4¼``, ``10²``). ``page`` is the page the chunk
+    starts on, as numbered by ChunkNorris (from 0), or ``None`` for a format without pages.
 
     ``context`` is the path of headings the chunk sits under, ``"<title> › <h1> › <h2> …"``;
     ``None`` unless the chunking profile has ``context_header`` (v2). A chunk is embedded as
@@ -119,10 +140,14 @@ class Chunk:
 
     @property
     def embedded_text(self) -> str:
-        """The text to embed: ``context + "\\n\\n" + text``, ``text`` alone without a context."""
+        """The text to embed: ``context + "\\n\\n" + text``, ``text`` alone without a context.
+
+        Fractions and superscripts are written out as NFKD does (``4¼`` is embedded as ``41⁄4``), so
+        that the vectors are those of the points stored before ``text`` kept these characters.
+        """
         if self.context is None:
-            return self.text
-        return f"{self.context}\n\n{self.text}"
+            return _written_out(self.text)
+        return _written_out(f"{self.context}\n\n{self.text}")
 
 
 @dataclass(frozen=True)
@@ -146,7 +171,7 @@ class ChunkingOptions:
     the document set. ``ValueError`` for a value that cannot be used.
 
     The fields below are off by default: ``ChunkingOptions()`` is the v1 profile, the one
-    production collections were ingested with, and is byte-for-byte what it was. They make the
+    production collections were ingested with, and cuts documents as it always did. They make the
     v2 profile (:meth:`v2`) and need a tokenizer (see :func:`chunk_markdown`):
 
     - ``max_chunk_token_count``: hard maximum of tokens of an embedded chunk (its context
@@ -480,11 +505,13 @@ def chunk_file(
 
     try:
         from chunknorris.chunkers import MarkdownChunker
+        from chunknorris.core.components import MarkdownLine
         from chunknorris.exceptions import TextNotFoundException
         from chunknorris.parsers import CSVParser, DocxParser, ExcelParser, MarkdownParser, PdfParser
     except ImportError as error:
         raise _missing_dependency(error) from error
     _patch_line_spacing(PdfParser)
+    _patch_markdown_line(MarkdownLine)
 
     try:
         if ext == ".pptx":
@@ -558,10 +585,12 @@ def chunk_markdown(
     _check_tokenizer(options, tokenizer)
     try:
         from chunknorris.chunkers import MarkdownChunker
+        from chunknorris.core.components import MarkdownLine
         from chunknorris.exceptions import TextNotFoundException
         from chunknorris.parsers import MarkdownParser
     except ImportError as error:
         raise _missing_dependency(error) from error
+    _patch_markdown_line(MarkdownLine)
     try:
         raw_chunks = _markdown_chunker(MarkdownChunker, options).chunk(_parse_markdown(MarkdownParser, text))
     except TextNotFoundException:
@@ -718,6 +747,7 @@ def _to_chunks(raw_chunks, options: ChunkingOptions, title: str | None, tokenize
     """ChunkNorris chunks to :class:`Chunk` objects, applying the v2 steps the options ask for."""
     chunks: list[Chunk] = []
     for raw in raw_chunks:
+        _put_kept_text_back(raw)
         text = raw.get_text()
         if not text.strip():
             continue
@@ -817,6 +847,46 @@ def _patch_line_spacing(pdf_parser_class) -> None:
         pdf_parser_class._get_line_spacing = _SAFE_LINE_SPACING
 
 
+def _patch_markdown_line(line_class) -> None:
+    """Make ChunkNorris's ``MarkdownLine`` remember its fractions and superscripts, once, on first use.
+
+    Its ``__init__`` puts the text of every line, whatever the format, in NFKD. The text itself is
+    left as ChunkNorris makes it, so that words are counted and documents cut exactly as before
+    (``4¼`` is one word, ``41⁄4`` two); the line only gets, next to it, the same text with these
+    characters kept. :func:`_put_kept_text_back` uses it once the document is cut.
+
+    A ChunkNorris without this class fails at import (``ImportError``); one that no longer writes
+    its lines in NFKD keeps its own text, which the tests of the real library catch.
+    """
+    library_init = line_class.__init__
+    if hasattr(library_init, _KEPT_TEXT):
+        return
+
+    @functools.wraps(library_init)
+    def __init__(self, text, *args, **kwargs):
+        library_init(self, text, *args, **kwargs)
+        if _NUMBER_CHARACTER.search(text) is None:
+            return
+        # Split on one group: the characters to keep are at the odd places.
+        parts = _NUMBER_CHARACTER.split(text.strip())
+        kept = "".join(p if i % 2 else unicodedata.normalize("NFKD", p) for i, p in enumerate(parts))
+        if _written_out(kept) == self.text:
+            self.__dict__[_KEPT_TEXT] = kept
+
+    setattr(__init__, _KEPT_TEXT, True)
+    line_class.__init__ = __init__
+
+
+def _put_kept_text_back(raw) -> None:
+    """Give the lines of the ChunkNorris chunk ``raw``, now cut, their text with its fractions and
+    superscripts (:func:`_patch_markdown_line`). A line may be in several chunks (a heading). One
+    whose text was changed since it was made keeps the changed text."""
+    for line in (*(getattr(raw, "headers", None) or ()), *(getattr(raw, "content", None) or ())):
+        kept = line.__dict__.get(_KEPT_TEXT)
+        if kept is not None and _written_out(kept) == line.text:
+            line.text = kept
+
+
 # ---------------------------------------------------------------------------
 # v2: context header and token cap
 # ---------------------------------------------------------------------------
@@ -884,7 +954,7 @@ def _v2_chunks(
     cap = options.max_chunk_token_count
 
     def count(value: str) -> int:
-        return len(tokenizer.encode(value))
+        return len(tokenizer.encode(_written_out(value)))
 
     context = None
     prefix = ""
@@ -1093,6 +1163,7 @@ def _head_rows(header: list[str], rows: list[str], options: ChunkingOptions, cou
     """
     if not options.repeat_first_row_when_blank_header or not _is_blank_row(header[0]):
         return []
+    rows = [_written_out(row) for row in rows]  # as the cut has always read them
     limit = options.repeat_head_max_rows or 1
     candidates = [index for index, row in enumerate(rows) if not _is_blank_row(row)][:limit]
     if not candidates:
