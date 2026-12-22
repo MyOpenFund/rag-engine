@@ -256,7 +256,8 @@ class ChunkingOptions:
       lose tokens too; Latin text gets the same e5 tokens, but not the same BM25 terms (the sparse
       tokenizer splits at combining marks). A collection of NFKC chunks is searched with
       ``query_form="NFKC"`` (:func:`rag_engine.search.search`). The version label follows the
-      form: ``"NFKC"`` is refused under ``"v1"`` and ``"v2"``, ``"NFKD"`` under ``"v3"``.
+      form: ``"NFKC"`` is accepted under ``"v3"`` only, and ``"v3"`` needs ``"NFKC"``, the
+      context header and a token cap. The title is put in NFKC too.
     """
 
     max_headers_to_use: str = "h4"
@@ -408,12 +409,17 @@ class ChunkingOptions:
             raise ValueError(
                 f"unicode_form must be one of {', '.join(UNICODE_FORMS)}, got {self.unicode_form!r}"
             )
-        if self.version in ("v1", "v2") and self.unicode_form != "NFKD":
+        if self.unicode_form != "NFKD" and self.version != "v3":
             raise ValueError(
-                f'version "{self.version}" is NFKD text: unicode_form="NFKC" is version "v3" (use v3())'
+                f'unicode_form="NFKC" is the version "v3" profile only, got version {self.version!r} '
+                "(use v3())"
             )
-        if self.version == "v3" and self.unicode_form != "NFKC":
-            raise ValueError('version "v3" is NFKC text: set unicode_form="NFKC" (or use v3())')
+        if self.version == "v3" and (
+            self.unicode_form != "NFKC" or not self.context_header or self.max_chunk_token_count is None
+        ):
+            raise ValueError(
+                'version "v3" is the v2 cut (context header, token cap) with unicode_form="NFKC" (use v3())'
+            )
         if self.version == "v1" and (
             self.max_chunk_token_count is not None
             or self.table_rows_per_chunk is not None
@@ -818,8 +824,10 @@ def _to_chunks(raw_chunks, options: ChunkingOptions, title: str | None, tokenize
     chunks: list[Chunk] = []
     compose = options.unicode_form == "NFKC"
     if compose and title is not None:
-        # A file name on macOS is in NFD: the title would be the one decomposed part of the context.
-        title = unicodedata.normalize("NFC", title)
+        # NFKC, the form the rest of the context ends in (ChunkNorris's NFKD, composed): a file
+        # name in NFD (macOS) or with compatibility characters (㈜, full-width digits) otherwise
+        # keeps a form no query is put in, and a first heading equal to it is not dropped.
+        title = unicodedata.normalize("NFKC", title)
     for raw in raw_chunks:
         _put_kept_text_back(raw)
         text = raw.get_text()

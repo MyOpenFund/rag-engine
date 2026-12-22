@@ -56,14 +56,25 @@ def test_an_unknown_unicode_form_is_refused(form):
         dataclasses.replace(ChunkingOptions.v3(), unicode_form=form)
 
 
+V2_FIELDS = {k: v for k, v in dataclasses.asdict(ChunkingOptions.v2()).items() if k != "version"}
+
+
 @pytest.mark.parametrize(
     ("make", "match"),
     [
-        (lambda: ChunkingOptions(unicode_form="NFKC"), 'version "v1"'),
-        (lambda: dataclasses.replace(ChunkingOptions.v2(), unicode_form="NFKC"), 'version "v2"'),
+        (lambda: ChunkingOptions(unicode_form="NFKC"), "v3"),
+        (lambda: dataclasses.replace(ChunkingOptions.v2(), unicode_form="NFKC"), "v3"),
         (lambda: dataclasses.replace(ChunkingOptions.v3(), unicode_form="NFKD"), 'version "v3"'),
+        (lambda: ChunkingOptions(**{**V2_FIELDS, "unicode_form": "NFKC", "version": "v4"}), "v3"),
+        (lambda: ChunkingOptions(**{**V2_FIELDS, "unicode_form": "NFKC", "version": "v3 "}), "v3"),
+        (lambda: ChunkingOptions(**{**V2_FIELDS, "unicode_form": "NFKC", "version": "V3"}), "v3"),
+        (lambda: ChunkingOptions(version="v3", unicode_form="NFKC"), 'version "v3"'),
+        (
+            lambda: dataclasses.replace(ChunkingOptions.v3(), context_header=False, context_max_tokens=None),
+            'version "v3"',
+        ),
     ],
-    ids=["v1-nfkc", "v2-nfkc", "v3-nfkd"],
+    ids=["v1-nfkc", "v2-nfkc", "v3-nfkd", "v4-nfkc", "padded-v3", "upper-v3", "v3-v1-cut", "v3-no-context"],
 )
 def test_a_version_label_that_would_lie_about_the_form_is_refused(make, match):
     with pytest.raises(ValueError, match=match):
@@ -121,7 +132,84 @@ def test_v3_token_cap_counts_the_composed_text():
     # 40 Hangul syllables: about 50 tokens composed (heading included), over 100 as jamo.
     text = "가나다라마 바사아자차 카타파하가 나다라마바 가나다라마 바사아자차 카타파하가 나다라마바"
     cap = 70
-    v3 = _chunks(text, "v3", max_chunk_token_count=cap, context_max_tokens=None, context_header=False)
-    v2 = _chunks(text, "v2", max_chunk_token_count=cap, context_max_tokens=None, context_header=False)
+    v3 = _chunks(text, "v3", max_chunk_token_count=cap, context_max_tokens=None)
+    v2 = _chunks(text, "v2", max_chunk_token_count=cap, context_max_tokens=None)
     assert len(v3) == 1, [c.text for c in v3]
     assert len(v2) > 1
+
+
+@needs_chunknorris
+def test_the_title_is_put_in_nfkc_and_a_heading_equal_to_it_is_not_repeated():
+    title = "㈜삼성전자 ﬁnance １２"
+    text = f"# {unicodedata.normalize('NFKC', title)}\n\n## 영업 실적\n\n" + " ".join([KOREAN] * 12) + "\n"
+    options = dataclasses.replace(ChunkingOptions.v3(), min_chunk_word_count=0)
+    chunks = chunk_markdown(text, options=options, title=title, tokenizer=FakeTokenizer())
+    for chunk in chunks:
+        assert unicodedata.is_normalized("NFKC", chunk.context), chunk.context
+        assert chunk.context.count("(주)삼성전자 finance 12") == 1, chunk.context
+
+
+@needs_chunknorris
+def test_v3_capped_pieces_with_a_context_and_a_table_are_composed_and_under_the_cap():
+    rows = "\n".join(f"| 항목 {i} 영업이익 | {i},000 | Hà Nội {i} |" for i in range(40))
+    text = f"# 보고서 Tiêu đề\n\n## 재무 상태표\n\n| 구분 | 금액 | Ghi chú |\n| --- | --- | --- |\n{rows}\n"
+    tokenizer = FakeTokenizer()
+    options = dataclasses.replace(
+        ChunkingOptions.v3(), min_chunk_word_count=0, max_chunk_token_count=120, context_max_tokens=30
+    )
+    title = unicodedata.normalize("NFD", "연간 보고서 " * 8)
+    chunks = chunk_markdown(text, options=options, title=title, tokenizer=tokenizer)
+    assert len(chunks) > 2
+    for chunk in chunks:
+        assert unicodedata.is_normalized("NFC", chunk.embedded_text)
+        assert len(tokenizer.encode(chunk.embedded_text)) <= 120
+
+
+@needs_chunknorris
+@pytest.mark.parametrize("name", TEXTS)
+def test_the_coverage_check_passes_on_v3_chunks(name):
+    from rag_engine.coverage import missing_lines
+
+    table = "| 구분 | Giá trị | 金額 |\n| --- | --- | --- |\n| 영업이익 | 4¼ | ガス |\n"
+    text = f"# 제목\n\n{' '.join([TEXTS[name]] * 15)}\n\n{table}\n{TEXTS[name]}\n"
+    chunks = chunk_markdown(text, options=ChunkingOptions.v3(), title="Doc", tokenizer=FakeTokenizer())
+    assert chunks
+    assert missing_lines(text, chunks) == []
+
+
+def test_section_points_under_v3_encode_the_composed_embedded_text():
+    pytest.importorskip("chunknorris")
+    from qdrant_client import models
+
+    from rag_engine.embedding import FakeEmbedder, ModelSpec
+    from rag_engine.sections import Section, section_points
+
+    class Sparse:
+        def __init__(self):
+            self.calls: list[str] = []
+
+        def encode_passages(self, texts):
+            self.calls.extend(texts)
+            return [models.SparseVector(indices=[1], values=[1.0]) for _ in texts]
+
+    body = "# 영업 실적\n\n" + " ".join([KOREAN] * 3) + " société 4¼\n"
+    sparse = Sparse()
+    embedder = FakeEmbedder(ModelSpec(name="fake", dim=8, passage_prefix="passage: ", query_prefix="query: "))
+    points = section_points(
+        body,
+        [Section(name="Item 1", kind="item", start=0, end=len(body))],
+        "doc",
+        {"corpus": "company", "doc_type": "10-K", "date": "2025-07-30", "year": 2025},
+        title="보고서",
+        filename="doc.md",
+        embedder=embedder,
+        sparse=sparse,
+        options=ChunkingOptions.v3(),
+        tokenizer=FakeTokenizer(),
+        ingestion_date="2026-12-22T10:00:00",
+    )
+    assert sparse.calls and len(sparse.calls) == len(points.ids)
+    for text in sparse.calls:
+        assert unicodedata.is_normalized("NFC", text) and "영업" in text and "41⁄4" in text
+    assert [c.removeprefix("passage: ") for c in embedder.calls] == sparse.calls
+    assert all(unicodedata.is_normalized("NFC", p["text"]) for p in points.payloads)

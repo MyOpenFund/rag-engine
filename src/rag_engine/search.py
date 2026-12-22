@@ -106,8 +106,9 @@ def is_searchable(text: str, *, normalized: bool = False) -> bool:
 
     With ``normalized=True`` the question is asked of ``text`` put in
     :data:`QUERY_NORMALIZATION`, the form a query is embedded in when ``normalize_query`` is
-    on: the spacing form of a diacritic (``"\u00a8"``, ``"\u00b4"``) is a symbol as given and
-    becomes a space and a combining mark. :func:`search` refuses a query unless both
+    on (the answer is the same in NFKC, the other ``query_form``): the spacing form of a
+    diacritic (``"\u00a8"``, ``"\u00b4"``) is a symbol as given and becomes a space and a
+    combining mark. :func:`search` refuses a query unless both
     ``is_searchable(query)`` and, with ``normalize_query=True``,
     ``is_searchable(query, normalized=True)`` hold; a caller that holds many queries can
     check them all before the first search.
@@ -575,8 +576,9 @@ def search(
       the default, 50. **A ``limit`` above it is refused, never lowered silently**: the
       error names the maximum. This holds for the default limit too, when ``max_limit`` is
       set below it.
-    - ``normalize_query``: put the query in Unicode NFKD (:data:`QUERY_NORMALIZATION`) before
-      embedding it. The text of the chunks is embedded in that form. For
+    - ``normalize_query``: put the query in Unicode NFKD (:data:`QUERY_NORMALIZATION`), or in
+      the ``query_form`` given, before embedding it. The text of v1 and v2 chunks is embedded
+      in NFKD. For
       most languages the tokenizer of the default model gives the same tokens either way;
       for Japanese (voiced kana), Korean and Vietnamese it does not, and only an NFKD query
       is cut into the tokens the chunks were cut into. Leave it on; ``False`` is for a

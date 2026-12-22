@@ -686,8 +686,9 @@ def _check_normalised(question: Question) -> None:
     """``EvalError`` when the text of ``question`` has nothing to search for once normalised."""
     if not is_searchable(question.question, normalized=True):
         raise EvalError(
-            f"'question' has no searchable character once put in {QUERY_NORMALIZATION}, the form it is "
-            f"searched in: it holds only isolated accents or other marks, got {question.question!a}"
+            f"'question' has no searchable character once put in {QUERY_NORMALIZATION} (or NFKC, the "
+            "same answer), the form it is searched in: it holds only isolated accents or other marks, "
+            f"got {question.question!a}"
         )
 
 

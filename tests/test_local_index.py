@@ -658,3 +658,8 @@ def test_hybrid_search_puts_both_sides_in_query_form(index, embedder, monkeypatc
 def test_hybrid_search_refuses_an_unknown_query_form(index, embedder, bad):
     with pytest.raises(SearchError, match="query_form"):
         hybrid_search("x", index=index, embedder=embedder, filters=None, limit=1, query_form=bad)
+
+
+def test_hybrid_search_names_the_query_form_of_a_refused_query(index, embedder):
+    with pytest.raises(SearchError, match="once put in NFKC"):
+        hybrid_search("\u00a8", index=index, embedder=embedder, filters=None, limit=1, query_form="NFKC")
