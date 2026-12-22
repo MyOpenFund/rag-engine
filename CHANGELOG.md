@@ -55,7 +55,8 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
   deeper than that, is refused with a `ValueError`); the leftover image is removed too. Texts that
   one cleanup pass does not settle chunk differently: a nested image, or a single image whose
   removal leaves whitespace at an end or three line breaks (an indented line after it may lose
-  its indent). No word is lost either way.
+  its indent). No word is lost either way, but for one glued to the base64 text left of a nested
+  image: in `;base64,Operating income`, `Operating` reads as base64 and goes with the image.
 - **Fractions and superscripts are no longer glued to the number before them** (every format, v1 and
   v2, `LocalIndex` included): ChunkNorris puts each line in Unicode NFKD, so the Fed's "4¼ to 4½
   percent" was stored and served as "41⁄4 to 41⁄2 percent", and "10²" as "102". `Chunk.text` and
