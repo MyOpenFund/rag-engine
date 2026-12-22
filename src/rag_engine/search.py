@@ -46,7 +46,8 @@ __all__ = [
 QUERY_NORMALIZATION = "NFKD"
 
 #: The forms a query may be put in (``query_form``): ``"NFKD"`` for the chunks of the v1 and v2
-#: profiles, ``"NFKC"`` for those of v3 (:data:`rag_engine.chunking.UNICODE_FORMS`).
+#: profiles, ``"NFKC"`` for those of v3 and of the labels derived from it, ``"v3+..."``
+#: (:data:`rag_engine.chunking.UNICODE_FORMS`).
 QUERY_FORMS = ("NFKD", "NFKC")
 
 
@@ -585,9 +586,10 @@ def search(
       collection whose passages were embedded in another form.
     - ``query_form``: the form ``normalize_query`` puts the query in, one of :data:`QUERY_FORMS`:
       ``"NFKD"`` (the default) for a collection chunked with the v1 or v2 profile, ``"NFKC"`` for
-      one chunked with v3 (``ChunkingOptions.unicode_form``). The dense and the BM25 query both
-      use it. **A wrong form degrades the search silently**: an NFKD query on a v3 collection is
-      cut into jamo for Korean, and its BM25 terms miss every accented word, French included.
+      one chunked with v3 or a label derived from it, ``"v3+..."``
+      (``ChunkingOptions.unicode_form``). The dense and the BM25 query both use it. **A wrong
+      form degrades the search silently**: an NFKD query on a v3 collection is cut into jamo
+      for Korean, and its BM25 terms miss every accented word, French included.
       Nothing reads the form from the collection: the caller that knows its profile passes it.
       A value other than the default with ``normalize_query=False`` is refused.
     - ``date_filter_mode``: how the date bounds of ``filters`` are applied, one of

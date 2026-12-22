@@ -82,6 +82,13 @@ HEADER_LEVELS: tuple[str, ...] = ("h1", "h2", "h3", "h4", "h5", "h6")
 #: form ChunkNorris writes every line in (v1, v2), and ``"NFKC"``, that text composed again (v3).
 UNICODE_FORMS: tuple[str, ...] = ("NFKD", "NFKC")
 
+
+def _is_v3_label(version: str) -> bool:
+    """Whether ``version`` names composed (NFKC) text: ``"v3"``, or a label derived from it,
+    ``"v3+..."``, by which a caller names what it changed (``"v3+min_words=0"``)."""
+    return version == "v3" or version.startswith("v3+")
+
+
 # What ``PdfParser`` is built with, besides the OCR mode and languages. These are the defaults
 # of ChunkNorris 1.3.7 and 1.5.0, which production documents were parsed with; they are passed
 # by name so that a release changing a default does not change the chunks. They are constants,
@@ -240,6 +247,8 @@ class ChunkingOptions:
       any of the fields above is set, so it cannot claim a v1 cut that is not; ``"v2"`` names
       every v2 cut (0.3.0 and 0.3.1 differ by ``repeat_year_row_alone``): a caller that records
       the cut names the fields that tell them apart. ``"v3"`` is v2 with ``unicode_form="NFKC"``.
+      A label derived from it names what the caller changed: ``"v3+min_words=0"`` for
+      ``dataclasses.replace(ChunkingOptions.v3(), min_chunk_word_count=0, version=...)``.
     - ``cleanup_max_passes``: the most times ChunkNorris's markdown cleanup is run on a text
       before the ``---`` rules are applied (every profile; it changes no chunk of a text that
       needs fewer). A pass removes one level of base64 images nested in one another, so a text
@@ -256,10 +265,10 @@ class ChunkingOptions:
       lose tokens too; Latin text gets the same e5 tokens, but not the same BM25 terms (the sparse
       tokenizer splits at combining marks). A collection of NFKC chunks is searched with
       ``query_form="NFKC"`` (:func:`rag_engine.search.search`). The version label follows the
-      form: ``"NFKC"`` is accepted under ``"v3"`` only, and ``"v3"`` needs ``"NFKC"``, the
-      context header and a token cap. The title is put in NFKC too, fractions and superscripts
-      kept. A label other than ``"v1"``, ``"v2"`` and ``"v3"`` is free and always NFKD text
-      (``ingest_document`` refuses it).
+      form: ``"NFKC"`` is accepted under ``"v3"`` and the labels that start with ``"v3+"`` only,
+      and they need it; ``"v3"`` itself also needs the context header and a token cap. The title
+      is put in NFKC too, fractions and superscripts kept. Any other label is free and always
+      NFKD text (``ingest_document`` accepts ``"v1"`` and ``"v2"`` alone of these).
     """
 
     max_headers_to_use: str = "h4"
@@ -411,16 +420,21 @@ class ChunkingOptions:
             raise ValueError(
                 f"unicode_form must be one of {', '.join(UNICODE_FORMS)}, got {self.unicode_form!r}"
             )
-        if self.unicode_form != "NFKD" and self.version != "v3":
+        if self.unicode_form != "NFKD" and not _is_v3_label(self.version):
             raise ValueError(
-                f'unicode_form="NFKC" is the version "v3" profile only, got version {self.version!r} '
-                "(use v3())"
+                'unicode_form="NFKC" is for the version "v3" and the labels derived from it ("v3+...") '
+                f"only, got version {self.version!r} (use v3())"
             )
         if self.version == "v3" and (
             self.unicode_form != "NFKC" or not self.context_header or self.max_chunk_token_count is None
         ):
             raise ValueError(
                 'version "v3" is the v2 cut (context header, token cap) with unicode_form="NFKC" (use v3())'
+            )
+        if _is_v3_label(self.version) and self.unicode_form != "NFKC":
+            raise ValueError(
+                f'version {self.version!r} is derived from "v3": it needs unicode_form="NFKC" (derive it '
+                "from v3())"
             )
         if self.version == "v1" and (
             self.max_chunk_token_count is not None

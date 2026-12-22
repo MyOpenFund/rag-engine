@@ -81,6 +81,69 @@ def test_a_version_label_that_would_lie_about_the_form_is_refused(make, match):
         make()
 
 
+#: The label data-orchestrator gives its production cut (``production_chunking``), and the same on v3.
+V2_DERIVED = "v2+min_words=0+year_row_alone"
+V3_DERIVED = "v3+min_words=0+year_row_alone"
+
+
+def test_a_label_derived_from_v3_names_an_override_of_v3():
+    options = dataclasses.replace(ChunkingOptions.v3(), min_chunk_word_count=0, version=V3_DERIVED)
+    assert (options.version, options.unicode_form, options.min_chunk_word_count) == (V3_DERIVED, "NFKC", 0)
+    # The same construction on v2, relabelled with the form, is the same cut.
+    v2 = dataclasses.replace(ChunkingOptions.v2(), min_chunk_word_count=0, version=V2_DERIVED)
+    assert dataclasses.replace(v2, unicode_form="NFKC", version=V3_DERIVED) == options
+
+
+@pytest.mark.parametrize(
+    "version",
+    [V2_DERIVED, "v1+min_words=0", "v2+v3+x", "v30+x", "v3.1+x", "v3-x", "v3 +x", " v3+x", "V3+x", "v4+x"],
+)
+def test_composed_text_is_refused_under_a_label_not_derived_from_v3(version):
+    with pytest.raises(ValueError, match='unicode_form="NFKC"'):
+        dataclasses.replace(ChunkingOptions.v3(), version=version)
+    # The same label stays free for NFKD text.
+    assert dataclasses.replace(ChunkingOptions.v2(), version=version).unicode_form == "NFKD"
+
+
+@pytest.mark.parametrize("base", [ChunkingOptions, ChunkingOptions.v2], ids=["v1-cut", "v2-cut"])
+def test_a_label_derived_from_v3_is_refused_for_nfkd_text(base):
+    with pytest.raises(ValueError, match=r"'v3\+min_words=0\+year_row_alone'.*NFKC"):
+        dataclasses.replace(base(), min_chunk_word_count=0, version=V3_DERIVED)
+
+
+@needs_chunknorris
+def test_a_label_derived_from_v3_does_not_need_the_v2_cut():
+    # The label names the override, here no context header and no token cap; plain "v3" refuses it.
+    options = ChunkingOptions(min_chunk_word_count=0, unicode_form="NFKC", version="v3+v1_cut")
+    chunks = chunk_markdown(f"# 제목\n\n{KOREAN}\n", options=options)
+    assert KOREAN in " ".join(c.text for c in chunks)
+    assert all(c.context is None and unicodedata.is_normalized("NFC", c.text) for c in chunks)
+
+
+@needs_chunknorris
+def test_the_production_cut_on_v3_keeps_a_short_item_and_changes_only_the_form():
+    short = "# Item 4. Mine Safety Disclosures\n\nNot applicable.\n"
+    body = f"# Item 7. 영업 실적\n\n{' '.join([KOREAN] * 20)}\n\n## Taux\n\nTaux 4¼, société, 10².\n"
+
+    def cut(options, text):
+        return chunk_markdown(text, options=options, title="10-K", tokenizer=FakeTokenizer())
+
+    # FakeTokenizer counts jamo: under this cap, never reached, both forms are cut at the same places.
+    changes = {"min_chunk_word_count": 0, "max_chunk_token_count": 4800}
+    for text in (short, body):
+        v2 = cut(dataclasses.replace(ChunkingOptions.v2(), **changes), text)
+        v3 = cut(dataclasses.replace(ChunkingOptions.v3(), **changes, version=V3_DERIVED), text)
+        # A label changes nothing in the cut, on either profile.
+        assert cut(dataclasses.replace(ChunkingOptions.v2(), **changes, version=V2_DERIVED), text) == v2
+        assert cut(dataclasses.replace(ChunkingOptions.v3(), **changes), text) == v3
+        assert v3 and [unicodedata.normalize("NFC", c.embedded_text) for c in v2] == [
+            c.embedded_text for c in v3
+        ]
+    assert [c.text for c in v2] != [c.text for c in v3]
+    # Why the override exists: the plain profile has no chunk for a short Item.
+    assert cut(ChunkingOptions.v3(), short) == []
+
+
 @needs_chunknorris
 @pytest.mark.parametrize("name", TEXTS)
 def test_v3_chunks_are_composed(name):

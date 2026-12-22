@@ -8,6 +8,7 @@ ones the previous pipeline wrote for them (``expected.json``, see the README of 
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import hashlib
 import json
@@ -833,6 +834,26 @@ def test_v3_is_accepted_and_embeds_the_composed_text(setup, monkeypatch):
     (point,) = setup.client.written
     assert point.payload["text"] == "영업이익 4¼"
     assert setup.embedder.passage_calls == [["Report › 요약\n\n영업이익 41⁄4"]]
+
+
+def test_a_label_derived_from_v3_is_accepted(setup, monkeypatch):
+    stub_chunker(monkeypatch, [Chunk("영업이익 4¼", None, "Report › 요약")])
+    options = dataclasses.replace(
+        ChunkingOptions.v3(), min_chunk_word_count=0, version="v3+min_words=0+year_row_alone"
+    )
+    setup.ingest("report.md", chunking_options=options, tokenizer=WordTokenizer(), ingestion_date=WHEN)
+    (point,) = setup.client.written
+    assert (point.payload["text"], point.payload["context"]) == ("영업이익 4¼", "Report › 요약")
+
+
+@pytest.mark.parametrize("version", ["v2+min_words=0+year_row_alone", "v3-x", "v30+x"])
+def test_another_derived_label_is_still_refused(setup, monkeypatch, version):
+    stub_chunker(monkeypatch, THREE, setup.chunk_calls)
+    options = dataclasses.replace(ChunkingOptions.v2(), version=version)
+    with pytest.raises(ValueError, match=r'must be "v1", "v2" or "v3"'):
+        setup.ingest(chunking_options=options, tokenizer=WordTokenizer())
+    assert setup.chunk_calls == []
+    assert setup.untouched
 
 
 def test_v1_writes_no_context_key(setup, monkeypatch):

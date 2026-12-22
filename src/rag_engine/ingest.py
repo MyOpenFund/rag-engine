@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from qdrant_client import models
 
-from .chunking import ChunkingOptions, check_ocr_languages, chunk_file
+from .chunking import ChunkingOptions, _is_v3_label, check_ocr_languages, chunk_file
 from .embedding import Embedder
 from .schema import build_payload, page_for_id, point_id
 from .store import QdrantStore
@@ -117,10 +117,11 @@ def ingest_document(
       embedder.dim)`` once per run, not once per document.
     - ``ocr`` and ``ocr_languages`` (PDF only), ``chunking_options`` and ``tokenizer`` are those
       of :func:`rag_engine.chunking.chunk_file`. ``chunking_options`` is a v1 (default), v2 or v3
-      profile; another version label is a ``ValueError``. A profile with a token cap (v2) needs
-      ``tokenizer`` (:func:`rag_engine.chunking.load_tokenizer`), refused before the file is read
-      without it. Under v2 each point also carries ``context`` (the title and headings above the
-      chunk) and the embedded text is ``context`` then the text (``Chunk.embedded_text``); a v1
+      profile, or one labelled as derived from v3 (``"v3+..."``); another version label is a
+      ``ValueError``. A profile with a token cap (v2) needs ``tokenizer``
+      (:func:`rag_engine.chunking.load_tokenizer`), refused before the file is read without it.
+      Under v2 each point also carries ``context`` (the title and headings above the chunk) and
+      the embedded text is ``context`` then the text (``Chunk.embedded_text``); a v1
       chunk has no context, so v1 points are unchanged. ``ocr_languages`` follows the rule of
       the settings (language codes joined by ``+``), for every format.
     - ``batch_size`` is the number of points per write; ``None`` leaves the store's own. It
@@ -159,9 +160,10 @@ def ingest_document(
             f"ingestion_date must be a non-blank ISO 8601 string or None, got {ingestion_date!r}"
         )
     version = chunking_options.version if chunking_options is not None else "v1"
-    if version not in ("v1", "v2", "v3"):
+    if version not in ("v1", "v2") and not _is_v3_label(version):
         raise ValueError(
-            f'chunking_options.version must be "v1", "v2" or "v3", got {version!r} (document {doc_id!r})'
+            'chunking_options.version must be "v1", "v2" or "v3" (or derived from v3, "v3+..."), '
+            f"got {version!r} (document {doc_id!r})"
         )
     capped = chunking_options is not None and chunking_options.max_chunk_token_count is not None
     if capped and tokenizer is None:
