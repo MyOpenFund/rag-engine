@@ -68,6 +68,8 @@ The package ships a `py.typed` marker: its annotations are usable by type checke
 
 The package root exposes only `__version__`. Everything else is imported from its submodule; each one lists its public names in `__all__`.
 
+**What other code may rely on** is narrower: [`docs/PUBLIC_API.md`](https://github.com/MyOpenFund/rag-engine/blob/main/docs/PUBLIC_API.md) lists the names data-orchestrator and myopenfund-mcp import, with the calls they make. Those names stay importable and keep accepting those calls within 0.x (deprecated one release before any removal), and `tests/contract/test_public_api.py` fails CI if they stop. The same page says which `query_form` a collection of each chunking profile is searched with. The table below is every module's `__all__`.
+
 | Module | Main names |
 |---|---|
 | `rag_engine.config` | `Settings`, `ConfigError`, `valid_ocr_languages`, `DATE_FILTER_MODES` |
