@@ -33,8 +33,11 @@ form from the collection. The caller that knows the profile passes it.
   for FTS. `eval.evaluate(..., query_form="NFKC")` and `rag-engine eval --query-form NFKC` also
   record the form in the report, as `query_normalization`.
 - **A wrong form degrades the search without any error.** An NFKD query on a v3 collection cuts
-  Korean into single jamo (23 e5 tokens for `삼성전자 영업이익`, 4 composed). Its BM25 and FTS
-  terms then miss every accented word, French included, and every Korean or Japanese word.
+  Korean into single jamo for the dense side (23 e5 tokens for `삼성전자 영업이익`, 4 composed).
+  Its BM25 terms (`search`, hybrid collections) miss every accented word, French included,
+  because the sparse tokenizer splits NFKD words at their accents. FTS (`hybrid_search`, SQLite
+  `unicode61 remove_diacritics 2`) still matches accented Latin and Vietnamese words and kanji,
+  but misses Korean words and words with voiced kana (`データ`).
 - `QUERY_FORMS` is `("NFKD", "NFKC")`. Another value is refused (`SearchError`, `EvalError`). So
   is `"NFKC"` with `normalize_query=False`.
 - The default stays `"NFKD"` within 0.x, so v1 and v2 collections are searched as before. The
@@ -91,7 +94,7 @@ form from the collection. The caller that knows the profile passes it.
 | `rag_engine.sections` | `Section` | class | data-orchestrator: one Item section of a filing (`name`, `kind`, `start`, `end`, `url`) | |
 | `rag_engine.sections` | `section_points` | function | data-orchestrator: the points of a sectioned filing, dense and sparse | |
 | `rag_engine.select` | `select_diverse` | function | MCP: passed as `hybrid_search`'s `selector` (never called by the MCP itself) | |
-| `rag_engine.sparse` | `FastembedBm25` | class | data-orchestrator: the BM25 encoder of hybrid collections | |
+| `rag_engine.sparse` | `FastembedBm25` | class | data-orchestrator: the BM25 encoder of hybrid collections; `from_settings` passes its keywords (`avg_len=`) to the constructor | |
 | `rag_engine.sparse` | `FastembedBm25.from_settings` | constructor | data-orchestrator: the encoder of the settings (`avg_len=` in its tests) | |
 | `rag_engine.spool` | `SpoolError` | exception | data-orchestrator: a spool file it refuses (3 positional arguments) | |
 | `rag_engine.spool` | `load_spool` | function | data-orchestrator: a spool loaded into a collection | |
@@ -108,13 +111,39 @@ form from the collection. The caller that knows the profile passes it.
 | `rag_engine.store` | `QdrantStore.from_url` | constructor | MCP tests: a store from a URL | |
 | `rag_engine.store` | `QdrantStore.local` | constructor | data-orchestrator tests: a store in qdrant-client's local mode | |
 
-Not imported but relied on, so outside the contract test:
+Not imported but relied on, so outside the contract test (a change to any of these is announced
+in the CHANGELOG as a consumer-facing change):
 
-- the payload keys `ingest_document` and `section_points` write, which both consumers read or filter on;
-- the point id algorithm (`point_id`, frozen: changing it moves every stored point);
-- `Hit`'s fields;
-- the methods consumers call on the objects above: `QdrantStore.ensure_collection`, `ensure_payload_indexes`, `check_collection`, `count`, `set_payload` and `uses_date_intervals`; `Embedder.encode_passage`, `encode_query` and `release`; `LocalIndex.add`, `delete` and `close`;
-- the spool file format;
-- the `rag-engine` command line.
+- **Data.** The payload keys `ingest_document` and `section_points` write, which both consumers
+  read or filter on. The point id algorithm (`point_id`, frozen: changing it moves every stored
+  point). The spool file format. The `rag-engine` command line.
+- **Fields and attributes read.**
+  - `Hit`'s fields, `IngestResult.chunks`, and `SectionPoints.ids`,
+    `payloads`, `sparse` and `coverage`.
+  - `Settings` fields (`model_name`, `model_dim`, also read on the class, `model_cache`, the
+    `sparse_*` fields).
+  - `ONNX_MODELS[...].revision` and `.hf`.
+  - `Embedder.dim` and `model_revision`; `FastembedBm25.parameters`.
+- **`ChunkingOptions` fields** given to `dataclasses.replace(ChunkingOptions.v2(), ...)`:
+  `min_chunk_word_count`, `version`, `max_chunk_token_count`, `overlap_tokens` and
+  `context_max_tokens`.
+- **Methods called on the objects above.**
+  - `QdrantStore`: `ensure_collection`, `ensure_payload_indexes`, `check_collection`, `count`,
+    `set_payload` and `uses_date_intervals`.
+  - `Embedder`: `encode_passage` and `release`. `encode_query` is called by the engine itself;
+    the MCP implements it in its own embedders.
+  - `LocalIndex`: `add`, `delete`, `count` and `close`.
+- **Module attributes data-orchestrator's tests monkeypatch:** `rag_engine.ingest.chunk_file`,
+  `rag_engine.store.QdrantClient`, and `rag_engine.embedding.TorchEmbedder` (built as
+  `(spec, cache_dir=, revision=)`).
 
-data-orchestrator also reads `QdrantStore.client` directly to scroll points (`reconcile.py`, `reembed.py`). That reach into qdrant-client is not part of the surface. A `scroll_document` helper in rag-engine would replace it (deep review 2026-12-03).
+**Reach into qdrant-client.** Both consumers read `QdrantStore.client` and call qdrant-client
+directly:
+
+- data-orchestrator `reconcile.py`, `reembed.py`, `stages.py`, `sync_metadata.py` and `vault.py`:
+  `scroll`, `collection_exists`, `get_collection`, `update_collection`, `delete`;
+- myopenfund-mcp `rag/backend.py`: `facet`, `scroll`.
+
+That access is not part of the surface. It ties those consumers to qdrant-client's own API. A
+`scroll_document` / `payload_schema` helper in rag-engine would replace it (deep review
+2026-12-03).

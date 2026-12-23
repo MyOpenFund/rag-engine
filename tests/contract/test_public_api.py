@@ -55,14 +55,21 @@ PUBLIC: list[tuple[str, str, list | None]] = [
     ("rag_engine.chunking", "ocr_available", [call(0)]),
     # config
     ("rag_engine.config", "ConfigError", [call(1)]),
-    ("rag_engine.config", "Settings", [call(0), call(0, *SETTINGS_KEYWORDS)]),
+    ("rag_engine.config", "Settings",
+     [call(0), call(0, *SETTINGS_KEYWORDS), call(0, "batch_size"), call(0, "model_cache"),
+      call(0, "model_name"), call(0, "model_dim", "model_name"),
+      call(0, "model_cache", "model_dim", "model_name"),
+      call(0, "model_cache", "model_dim", "model_name", "passage_prefix"), call(0, "ocr_languages"),
+      call(0, "qdrant_api_key", "qdrant_host", "qdrant_https", "qdrant_port", "qdrant_timeout"),
+      call(0, "sparse_avg_len")]),
     ("rag_engine.config", "Settings.from_env", [call(1)]),
     # coverage
     ("rag_engine.coverage", "CoverageError", None),
     # embedding
     ("rag_engine.embedding", "Embedder", None),
     ("rag_engine.embedding", "FakeEmbedder", [call(1), call(1, "seed")]),
-    ("rag_engine.embedding", "ModelSpec", [call(0, "name", "dim", "passage_prefix", "query_prefix")]),
+    ("rag_engine.embedding", "ModelSpec",
+     [call(0, "name", "dim", "passage_prefix", "query_prefix"), call(4)]),
     ("rag_engine.embedding", "ModelSpec.from_settings", [call(1)]),
     ("rag_engine.embedding", "ModelDownloadError", [call(1)]),
     ("rag_engine.embedding", "ModelIntegrityError", [call(1)]),
@@ -92,9 +99,13 @@ PUBLIC: list[tuple[str, str, list | None]] = [
     # search
     ("rag_engine.search", "Hit", [call(0, *HIT_FIELDS)]),
     ("rag_engine.search", "SearchError", None),
-    ("rag_engine.search", "SearchFilters", [call(0), call(0, "doc_ids")]),
+    ("rag_engine.search", "SearchFilters",
+     [call(0), call(0, "doc_ids"), call(0, "date_from", "date_to"),
+      call(0, "date_from", "date_to", "include_undated")]),
     ("rag_engine.search", "SearchFilters.from_mapping", [call(1)]),
-    ("rag_engine.search", "search", [call(1, *SEARCH_KEYWORDS), call(1, *SEARCH_KEYWORDS, "query_form")]),
+    ("rag_engine.search", "search",
+     [call(1, *SEARCH_KEYWORDS), call(1, *(k for k in SEARCH_KEYWORDS if k != "date_filter_retry")),
+      call(1, *SEARCH_KEYWORDS, "query_form")]),
     ("rag_engine.search", "QUERY_FORMS", None),  # additive
     # sections
     ("rag_engine.sections", "Section", [call(0, "end", "kind", "name", "start", "url")]),
@@ -104,7 +115,10 @@ PUBLIC: list[tuple[str, str, list | None]] = [
     # select
     ("rag_engine.select", "select_diverse", None),  # passed as hybrid_search's selector
     # sparse
-    ("rag_engine.sparse", "FastembedBm25", None),
+    # from_settings passes its keywords (avg_len= in data-orchestrator's tests) to the constructor,
+    # which therefore has to accept them: from_settings's own **options binds anything.
+    ("rag_engine.sparse", "FastembedBm25",
+     [call(0, "model", "revision", "cache_dir", "language", "k", "b", "avg_len", "token_max_length")]),
     ("rag_engine.sparse", "FastembedBm25.from_settings", [call(1), call(1, "avg_len")]),
     # spool
     ("rag_engine.spool", "SpoolError", [call(3)]),
@@ -120,7 +134,9 @@ PUBLIC: list[tuple[str, str, list | None]] = [
     ("rag_engine.store", "IndexLocked", None),
     ("rag_engine.store", "MissingIndexError", [call(1)]),
     ("rag_engine.store", "QdrantAuthError", [call(1)]),
-    ("rag_engine.store", "QdrantStore", [call(0, "settings"), call(0, "client", "settings")]),
+    ("rag_engine.store", "QdrantStore",
+     [call(0, "settings"), call(0, "client"), call(0, "client", "settings"), call(0, "host", "port"),
+      call(0, "host", "port", "https"), call(2, "api_key", "https")]),
     ("rag_engine.store", "QdrantStore.from_url", [call(3)]),
     ("rag_engine.store", "QdrantStore.local", [call(1)]),
 ]  # fmt: skip
@@ -162,18 +178,38 @@ def test_signatures_accept_the_consumers_calls(module, name, calls):
 
 def test_query_form_defaults_to_nfkd():
     # v1 and v2 collections are searched as before: the default form is never changed in 0.x.
+    from rag_engine.eval import evaluate
     from rag_engine.local import hybrid_search
     from rag_engine.search import QUERY_FORMS, search
 
     assert QUERY_FORMS[0] == "NFKD"
-    for function in (search, hybrid_search):
+    for function in (search, hybrid_search, evaluate):
         assert inspect.signature(function).parameters["query_form"].default == "NFKD"
 
 
-def _documented() -> list[tuple[str, str]]:
-    rows = re.findall(r"^\| `([\w.]+)` \| `([\w.]+)` \|", DOC.read_text(encoding="utf-8"), re.MULTILINE)
+#: The names no consumer calls yet (the v3 profile): flagged "additive" in the table.
+ADDITIVE = {
+    ("rag_engine.chunking", "ChunkingOptions.v3"),
+    ("rag_engine.chunking", "UNICODE_FORMS"),
+    ("rag_engine.search", "QUERY_FORMS"),
+}
+
+_ROW = re.compile(r"^\| `([\w.]+)` \| `([\w.]+)` \|[^|]*\|[^|]*\|([^|]*)\|", re.MULTILINE)
+
+
+def _rows() -> list[tuple[str, str, str]]:
+    rows = [(m, n, flag.strip()) for m, n, flag in _ROW.findall(DOC.read_text(encoding="utf-8"))]
     assert rows, "no table rows parsed from PUBLIC_API.md"
     return rows
+
+
+def _documented() -> list[tuple[str, str]]:
+    return [(m, n) for m, n, _ in _rows()]
+
+
+def test_the_additive_flags_match():
+    assert {(m, n) for m, n, flag in _rows() if flag == "additive"} == ADDITIVE
+    assert ADDITIVE <= {(m, n) for m, n, _ in PUBLIC}
 
 
 def test_list_matches_public_api_md():
