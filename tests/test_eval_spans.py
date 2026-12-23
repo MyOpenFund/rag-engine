@@ -1110,4 +1110,10 @@ def test_the_paired_lines_are_printed_again_without_the_excluded_tags(tmp_path, 
     printed = capsys.readouterr().out
     head, excluded = printed.split(f"without the questions tagged {tag}")
     assert "v2 -> v2s (hybrid, section cut):" in head and "v2 -> v2s (hybrid, section cut):" in excluded
+
+    def questions(block):
+        line = next(x for x in block.splitlines() if x.startswith("v2 -> v2s (hybrid, section cut):"))
+        return int(line.split(" over ")[1].split()[0])
+
+    assert questions(excluded) == questions(head) - 1  # the tagged question is left out
     assert "(hybrid, document cut)" not in printed
