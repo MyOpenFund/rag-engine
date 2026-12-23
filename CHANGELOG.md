@@ -23,6 +23,16 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
 
 ### Added
 
+- **The section path in the chunk context** (Backlog RAG 8i, opt-in). `chunk_markdown(...,
+  section="Item 7")` and `ChunkingOptions.section_context` (new, default `False`): the section a
+  text is cut from follows the title, `"<title> › Item 7 › <headings>"`. Converted filings have no
+  `#` headings, so their context was the title alone. `section_points` passes each
+  `Section.name`. The version label names it (`section_context` is on if and only if `section`
+  is a `+` part of `version`: `"v2+section"`), so a recorded label never hides it, and
+  `ingest_document` refuses it. Every existing profile, chunk and collection is unchanged.
+  `scripts/filings_eval.py` has the profile `v2s` and prints a paired comparison (questions gained
+  and lost, bootstrap of the difference).
+
 - **`docs/PUBLIC_API.md`**: the names data-orchestrator and myopenfund-mcp import, the promise
   that they stay importable and keep accepting the consumers' calls within 0.x, and which
   `query_form` each chunking profile's collections are searched with.
