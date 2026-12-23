@@ -23,6 +23,12 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
 
 ### Added
 
+- **`docs/PUBLIC_API.md`**: the names data-orchestrator and myopenfund-mcp import, the promise
+  that they stay importable and keep accepting the consumers' calls within 0.x, and which
+  `query_form` each chunking profile's collections are searched with.
+  `tests/contract/test_public_api.py` guards it: imports, call signatures read from the
+  consumers' call sites, the table itself, and the `"NFKD"` default of `query_form`.
+
 - **The v3 chunking profile: composed text for Korean, Vietnamese and Japanese.**
   `ChunkingOptions.v3()` is `v2()` with `unicode_form="NFKC"` (new field; `UNICODE_FORMS`): the
   NFKD text of ChunkNorris is composed again before the context and the token cap, fractions kept.
