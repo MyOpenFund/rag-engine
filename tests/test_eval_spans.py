@@ -1057,10 +1057,57 @@ def test_paired_line_reports_gains_losses_and_the_stop_rule():
 
     before, after = report([1, 2, None, 11, 3]), report([1, None, None, None, 3])
     line = script.paired_line(before, after, "x")  # one lost: not enough to stop
-    assert line.startswith("x: flat;") and "lost 1 ['q1']" in line and "gained 0" in line
+    assert line.startswith("x: flat over 5 questions;") and "lost 1 ['q1']" in line and "gained 0" in line
     before, after = report([1, 2, None, 11, 3]), report([None, None, None, None, 3])
     line = script.paired_line(before, after, "z")  # two lost net
     assert "WORSE (stop)" in line and "lost 2 ['q0', 'q1']" in line
     before, after = report([None, 4, 2]), report([1, 4, 2])
     line = script.paired_line(before, after, "y")
     assert "gained 1 ['q0']" in line and "lost 0" in line and "WORSE" not in line
+
+
+def test_paired_line_better_the_interval_arm_and_alignment_by_id():
+    from types import SimpleNamespace as NS
+
+    script = _script()
+
+    def report(pairs):
+        return NS(results=[NS(id=i, rank=r) for i, r in pairs])
+
+    before = report([(f"q{i}", None) for i in range(12)])
+    after = report([(f"q{i}", 1) for i in reversed(range(12))])  # every question gained, other order
+    assert script.paired_line(before, after, "b").startswith("b: BETTER over 12 questions;")
+    # Every question lost: the interval is wholly below zero as well as 12 lost net.
+    assert "WORSE (stop)" in script.paired_line(after, before, "w")
+    # Questions are matched by id: one only in before, one only in after, are left out.
+    before = report([("a", 1), ("b", 1), ("x", None)])
+    after = report([("b", 1), ("a", 1), ("y", 1)])
+    line = script.paired_line(before, after, "m")
+    assert "over 2 questions" in line and "gained 0" in line and "lost 0" in line
+    assert script.paired_difference(report([("a", 1)]), report([("z", 1)]), lambda r: 1.0) == (
+        0.0,
+        0.0,
+        0.0,
+        0,
+    )
+
+
+def test_the_paired_lines_are_printed_again_without_the_excluded_tags(tmp_path, capsys):
+    pytest.importorskip("chunknorris")
+    script = _script()
+    qfile = _synthetic_corpus(tmp_path)
+    for sidecar in tmp_path.glob("*.json"):
+        meta = json.loads(sidecar.read_text())
+        text = sidecar.with_suffix(".md").read_text()
+        meta["sections"] = [{"name": "Item 7", "start": 0, "end": text.index("## Operations")}]
+        sidecar.write_text(json.dumps(meta))
+    lines = [json.loads(line) for line in qfile.read_text().splitlines() if line.strip()]
+    lines[0]["tags"] = ["probe"]  # one question excluded by its tag
+    qfile.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    tag = "probe"
+    args = [str(tmp_path), str(qfile), "--backend", "fake", "--cuts", "section", "--resamples", "50"]
+    assert script.main([*args, "--profiles", "v2,v2s", "--exclude-tag", tag]) == 0
+    printed = capsys.readouterr().out
+    head, excluded = printed.split(f"without the questions tagged {tag}")
+    assert "v2 -> v2s (hybrid, section cut):" in head and "v2 -> v2s (hybrid, section cut):" in excluded
+    assert "(hybrid, document cut)" not in printed

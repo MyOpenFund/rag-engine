@@ -182,11 +182,47 @@ def test_truncation_cuts_title_words_before_dropping_the_section_never_cuts_it()
     options = v2s(min_chunk_word_count=0, context_max_tokens=limit)
     (chunk,) = _chunks(BODY, options, section="Item 7")
     assert chunk.context == "AMAZON COM INC › Item 7"
-    # Less room than a one-word title and the section: the section goes whole.
-    options = v2s(min_chunk_word_count=0, context_max_tokens=len(count("AMAZON › Item")))
+    # Less room than a one-word title and the section: the section goes whole, and the context is
+    # the one plain v2 gives, from the uncut title.
+    limit = len(count("AMAZON › Item"))
+    options = v2s(min_chunk_word_count=0, context_max_tokens=limit)
     (chunk,) = _chunks(BODY, options, section="Item 7")
+    (plain,) = _chunks(
+        BODY, dataclasses.replace(ChunkingOptions.v2(), min_chunk_word_count=0, context_max_tokens=limit)
+    )
     assert "Item" not in chunk.context
-    assert chunk.context == "AMAZON"
+    assert chunk.context == plain.context == "AMAZON COM INC"
+
+
+@needs_chunknorris
+def test_a_section_longer_than_the_bound_gives_the_plain_v2_context():
+    section = "Item 7. Management's Discussion and Analysis of Financial Condition and Results of Operations"
+    for text in (BODY, _sections("# Liquidity")):
+        options = v2s(context_max_tokens=10)
+        plain = dataclasses.replace(ChunkingOptions.v2(), context_max_tokens=10)
+        got = [c.context for c in _chunks(text, options, section=section)]
+        assert got == [c.context for c in _chunks(text, plain)]
+        assert all("Item" not in c for c in got)
+
+
+@needs_chunknorris
+def test_truncation_without_a_title():
+    count = WordTokenizer().encode
+    text = _sections("# Part II", "## Net Sales by Segment Detail")
+    limit = len(count("Item 7 › Net Sales"))
+    chunk = _chunks(text, v2s(context_max_tokens=limit), title=None, section="Item 7")[0]
+    assert chunk.context == "Item 7 › Net Sales"
+    # The section alone over the bound, nothing else: no context rather than a cut "Item".
+    (chunk,) = _chunks(
+        BODY, v2s(min_chunk_word_count=0, context_max_tokens=3), title=None, section="Item 7 b"
+    )
+    assert chunk.context is None
+
+
+@needs_chunknorris
+def test_whitespace_inside_the_section_name_is_one_space():
+    (chunk,) = _chunks(BODY, v2s(min_chunk_word_count=0), section="  Item\n7 \t ")
+    assert chunk.context == f"{TITLE} › Item 7"
 
 
 @needs_chunknorris

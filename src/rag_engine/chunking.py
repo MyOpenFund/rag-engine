@@ -687,7 +687,8 @@ def chunk_markdown(
     _check_tokenizer(options, tokenizer)
     if section is not None and not isinstance(section, str):
         raise ValueError(f"section must be a string or None, got {section!r}")
-    section = section.strip() or None if section is not None and options.section_context else None
+    # Whitespace inside the name is one space: a line break would go raw into the context.
+    section = " ".join(section.split()) or None if section is not None and options.section_context else None
     try:
         from chunknorris.chunkers import MarkdownChunker
         from chunknorris.core.components import MarkdownLine
@@ -1084,14 +1085,16 @@ def _context_path(headers: Sequence[str], title: str | None, limit: int | None, 
 
 def _section_context_path(
     headers: Sequence[str], title: str | None, section: str, limit: int | None, count
-) -> str:
-    """``"<title> › <section> › <h1> › …"`` (``section_context``); never ``None``, a section is given.
+) -> str | None:
+    """``"<title> › <section> › <h1> › …"`` (``section_context``).
 
     The head (title, section) and the headings are kept apart. A first heading equal to the title
     or to the section is not repeated. With ``limit`` (tokens), the path is shortened until it
     fits, the least telling part first: the middle headings, then words of the last heading,
     then words of the title (its tail is the ``filed …`` clause), then the whole section, never cut
-    into words (a bare ``Item`` would match every section), then characters.
+    into words (a bare ``Item`` would match every section). A path that still does not fit without
+    the section is the one a profile without ``section_context`` gives (:func:`_context_path`,
+    from the uncut title and headings), ``None`` when there is neither.
     """
     head_title = title.strip() if title and title.strip() else None
     labels: list[str] = []
@@ -1116,21 +1119,10 @@ def _section_context_path(
             if len(words) > 1:
                 head_title = " ".join(words[:-1])
                 continue
-            if section is not None and (head_title or labels):
-                section = None
-                continue
-            break
-        path = joined()
-        if count(path) > limit:  # a single long word: cut characters
-            low, high = 0, len(path)
-            while low < high:
-                middle = (low + high + 1) // 2
-                if count(path[:middle]) <= limit:
-                    low = middle
-                else:
-                    high = middle - 1
-            path = path[:low].rstrip(" ›")
-        return path
+            # The section does not fit even beside a one-word title and heading: drop it whole,
+            # and give the path of a profile without it, from the uncut title and headings.
+            return _context_path(headers, title, limit, count)
+        return joined()
     return joined()
 
 
