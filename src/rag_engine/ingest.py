@@ -165,6 +165,12 @@ def ingest_document(
             'chunking_options.version must be "v1", "v2" or "v3" (or derived from v3, "v3+..."), '
             f"got {version!r} (document {doc_id!r})"
         )
+    if chunking_options is not None and chunking_options.section_context:
+        # The label would name a section context no point has: a document is not cut in sections.
+        raise ValueError(
+            "chunking_options.section_context needs sections (rag_engine.sections.section_points): "
+            f"ingest_document chunks a whole document, got version {version!r} (document {doc_id!r})"
+        )
     capped = chunking_options is not None and chunking_options.max_chunk_token_count is not None
     if capped and tokenizer is None:
         # A token cap is counted with the model's tokenizer; the function reads no settings, so

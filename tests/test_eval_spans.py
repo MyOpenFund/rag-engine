@@ -1012,3 +1012,55 @@ def test_span_checker_chunk_split_is_expected_unreachable():
     assert not problems and notes == ["s '2025 [...] | Capex | 5': held by no v2/section chunk"]
     problems, notes = checker.check_reachable([split], {"d": ["| 2025 | x | Capex | 5 |"]}, "v1/section")
     assert not problems and notes == ["s: tagged chunk-split but reachable with v1/section chunks"]
+
+
+def test_filings_eval_v2s_puts_the_section_in_the_context_and_compares_paired(tmp_path, capsys, monkeypatch):
+    pytest.importorskip("chunknorris")
+    script = _script()
+    qfile = _synthetic_corpus(tmp_path)
+    for sidecar in tmp_path.glob("*.json"):
+        meta = json.loads(sidecar.read_text())
+        text = sidecar.with_suffix(".md").read_text()
+        cut = text.index("## Operations")
+        meta["sections"] = [{"name": "Item 7", "start": 0, "end": cut}]
+        sidecar.write_text(json.dumps(meta))
+    seen: list[str | None] = []
+    original = script.chunk_markdown
+
+    def spy(text, **kwargs):
+        seen.append(kwargs.get("section"))
+        return original(text, **kwargs)
+
+    monkeypatch.setattr(script, "chunk_markdown", spy)
+    args = [str(tmp_path), str(qfile), "--backend", "fake", "--cuts", "section", "--resamples", "50"]
+    assert script.main([*args, "--profiles", "v2,v2s"]) == 0
+    printed = capsys.readouterr().out
+    assert "v2s/section" in printed
+    assert "v2 -> v2s (hybrid, section cut):" in printed and "v2 -> v2s (dense, section cut):" in printed
+    assert "Item 7" in seen and None in seen  # the text after the section has no name
+    # The v2s chunks carry the section after the title; the v2 ones do not.
+    filing = script.load_filings(tmp_path)[0]
+    tokenizer = script._WordTokenizer()
+    v2s = script.filing_chunks(filing, options=script.PROFILES["v2s"](), tokenizer=tokenizer, cut="section")
+    v2 = script.filing_chunks(filing, options=script.PROFILES["v2"](), tokenizer=tokenizer, cut="section")
+    assert any(c.context.startswith(f"{filing.title} › Item 7") for c in v2s)
+    assert not any("Item 7" in (c.context or "") for c in v2)
+
+
+def test_paired_line_reports_gains_losses_and_the_stop_rule():
+    from types import SimpleNamespace as NS
+
+    script = _script()
+
+    def report(ranks):
+        return NS(results=[NS(id=f"q{i}", rank=r) for i, r in enumerate(ranks)])
+
+    before, after = report([1, 2, None, 11, 3]), report([1, None, None, None, 3])
+    line = script.paired_line(before, after, "x")  # one lost: not enough to stop
+    assert line.startswith("x: flat;") and "lost 1 ['q1']" in line and "gained 0" in line
+    before, after = report([1, 2, None, 11, 3]), report([None, None, None, None, 3])
+    line = script.paired_line(before, after, "z")  # two lost net
+    assert "WORSE (stop)" in line and "lost 2 ['q0', 'q1']" in line
+    before, after = report([None, 4, 2]), report([1, 4, 2])
+    line = script.paired_line(before, after, "y")
+    assert "gained 1 ['q0']" in line and "lost 0" in line and "WORSE" not in line

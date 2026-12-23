@@ -56,7 +56,7 @@ form from the collection. The caller that knows the profile passes it.
 | `rag_engine.chunking` | `ChunkingOptions.v3` | constructor | the v3 profile, composed (NFKC) text | additive |
 | `rag_engine.chunking` | `UNICODE_FORMS` | constant | the forms of the chunk text (`ChunkingOptions.unicode_form`) | additive |
 | `rag_engine.chunking` | `SUPPORTED_EXTENSIONS` | constant | data-orchestrator: the file types it sends to the chunker | |
-| `rag_engine.chunking` | `chunk_markdown` | function | MCP: chunks a filing's Markdown for its local index (`options=`, `title=`, `tokenizer=`) | |
+| `rag_engine.chunking` | `chunk_markdown` | function | MCP: chunks a filing's Markdown for its local index (`options=`, `title=`, `tokenizer=`; `section=` under `section_context`, additive) | |
 | `rag_engine.chunking` | `load_tokenizer` | function | the pinned tokenizer of the token cap (`load_tokenizer(cache_dir, model)`), both | |
 | `rag_engine.chunking` | `ocr_available` | function | data-orchestrator: whether OCR can run on this host | |
 | `rag_engine.config` | `ConfigError` | exception | caught (MCP), raised (data-orchestrator) for bad settings | |

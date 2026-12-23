@@ -502,3 +502,40 @@ def test_a_loss_within_max_missing_lines_does_not_demote():
     markdown = _bylaws("### " + CUT)
     result = _run(markdown, _tile(("EX-3", "exhibit", markdown)), options=PRODUCTION, max_missing_lines=1)
     assert result.coverage["missing"] == 1 and "demoted_sections" not in result.coverage
+
+
+# --- the section path in the context (Backlog RAG 8i) ---------------------------------------------
+
+
+def _v2s(**changes):
+    return replace(ChunkingOptions.v2(), **{"section_context": True, "version": "v2+section", **changes})
+
+
+@pytest.mark.parametrize(
+    "options",
+    [_v2s(), _v2s(min_chunk_word_count=0, version="v2+min_words=0+section")],
+    ids=["v2+section", "v2+min_words=0+section"],
+)
+def test_section_context_puts_the_section_name_after_the_title(options):
+    result = _run(options=options)
+    names = [p["section"] for p in result.payloads]
+    assert names == ["front", "Item 1", "Item 7", "EX-31"]
+    for payload in result.payloads:
+        assert payload["context"] == f"{TITLE} › {payload['section']}"
+    assert result.sparse  # computed from embedded_text, which holds the section
+
+
+def test_without_section_context_the_points_are_unchanged():
+    assert _run().payloads == _run(options=ChunkingOptions.v2()).payloads
+    assert all(p["context"] == TITLE for p in _run().payloads)
+
+
+def test_a_demoted_section_keeps_its_section_context():
+    # A paragraph the converter marked as a heading, too long for a context: demoted and rechunked.
+    long_heading = "# " + " ".join(f"word{i}" for i in range(260))
+    body = " ".join(f"Revenue line {i} rose with the cloud business." for i in range(40))
+    markdown = f"{long_heading}\n\n{body}\n"
+    sections = _tile(("Item 7", "item", markdown))
+    result = _run(markdown, sections, options=_v2s(), demote_lost_headings=True)
+    assert result.payloads
+    assert all(p["context"].startswith(f"{TITLE} › Item 7") for p in result.payloads)

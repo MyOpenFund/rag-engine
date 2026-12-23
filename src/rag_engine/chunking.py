@@ -83,6 +83,12 @@ HEADER_LEVELS: tuple[str, ...] = ("h1", "h2", "h3", "h4", "h5", "h6")
 UNICODE_FORMS: tuple[str, ...] = ("NFKD", "NFKC")
 
 
+def _names_section(version: str) -> bool:
+    """Whether the label ``version`` names the section context: ``"section"`` is one of its
+    ``+``-separated parts (``"v2+section"``, ``"v2+min_words=0+section"``)."""
+    return "section" in version.split("+")[1:]
+
+
 def _is_v3_label(version: str) -> bool:
     """Whether ``version`` names composed (NFKC) text: ``"v3"``, or a label derived from it,
     ``"v3+..."``, by which a caller names what it changed (``"v3+min_words=0"``)."""
@@ -269,6 +275,12 @@ class ChunkingOptions:
       and they need it; ``"v3"`` itself also needs the context header and a token cap. The title
       is put in NFKC too, fractions and superscripts kept. Any other label is free and always
       NFKD text (``ingest_document`` accepts ``"v1"`` and ``"v2"`` alone of these).
+    - ``section_context``: the name of the section a text is cut from (``chunk_markdown``'s
+      ``section``, ``"Item 7"``) follows the title in the context, ``"<title> › Item 7 › <h1> …"``
+      (Backlog RAG 8i: converted filings have no ``#`` headings, so their context was the title
+      alone). It needs ``context_header``, and the version label names it: it is on if and only
+      if ``section`` is one of the ``+``-separated parts of ``version`` (``"v2+section"``,
+      ``"v3+section"``, ``"v2+min_words=0+section"``). ``ingest_document`` refuses it (no sections).
     """
 
     max_headers_to_use: str = "h4"
@@ -289,6 +301,7 @@ class ChunkingOptions:
     version: str = "v1"
     cleanup_max_passes: int = 32
     unicode_form: str = "NFKD"
+    section_context: bool = False
 
     @classmethod
     def v2(cls) -> ChunkingOptions:
@@ -431,6 +444,16 @@ class ChunkingOptions:
             raise ValueError(
                 'version "v3" is the v2 cut (context header, token cap) with unicode_form="NFKC" (use v3())'
             )
+        if not isinstance(self.section_context, bool):
+            raise ValueError(f"section_context must be a bool, got {self.section_context!r}")  # noqa: TRY004
+        if self.section_context != _names_section(self.version):
+            raise ValueError(
+                "section_context is on if and only if the version label names it, as one of its "
+                f'"+" parts ("v2+section"): got section_context={self.section_context} and version '
+                f"{self.version!r}"
+            )
+        if self.section_context and not self.context_header:
+            raise ValueError("section_context puts the section in the context: it needs context_header=True")
         if _is_v3_label(self.version) and self.unicode_form != "NFKC":
             raise ValueError(
                 f'version {self.version!r} is derived from "v3": it needs unicode_form="NFKC" (derive it '
@@ -628,6 +651,7 @@ def chunk_markdown(
     options: ChunkingOptions | None = None,
     title: str | None = None,
     tokenizer: SupportsEncode | None = None,
+    section: str | None = None,
 ) -> list[Chunk]:
     """Chunk a markdown string, in document order; no file is involved.
 
@@ -647,6 +671,10 @@ def chunk_markdown(
 
     With ``context_header``, ``title`` is the first element of ``Chunk.context`` (the first
     heading is not repeated when it is the title); without a title the context is the headings.
+    ``section`` is the name of the section ``text`` was cut from (``"Item 7"``): under
+    ``options.section_context`` it follows the title (``"<title> › Item 7 › <h1> …"``), and a
+    first heading equal to it is not repeated; otherwise it is ignored. A blank ``section`` is
+    none; one that is not a string is a ``ValueError``.
 
     No front matter is read: a text that starts with ``---`` (a page break, a YAML header) keeps
     all its words, and so does a line glued to a rule (``"---UNITED STATES"``). A YAML header is
@@ -657,6 +685,9 @@ def chunk_markdown(
     elif not isinstance(options, ChunkingOptions):
         raise ValueError(f"options must be a ChunkingOptions or None, got {options!r}")
     _check_tokenizer(options, tokenizer)
+    if section is not None and not isinstance(section, str):
+        raise ValueError(f"section must be a string or None, got {section!r}")
+    section = section.strip() or None if section is not None and options.section_context else None
     try:
         from chunknorris.chunkers import MarkdownChunker
         from chunknorris.core.components import MarkdownLine
@@ -671,7 +702,7 @@ def chunk_markdown(
         )
     except TextNotFoundException:
         return []
-    return _to_chunks(raw_chunks, options, title, tokenizer)
+    return _to_chunks(raw_chunks, options, title, tokenizer, section)
 
 
 #: The runs of three dashes or more a text starts with, the whitespace (a BOM included) around them.
@@ -835,7 +866,15 @@ def _markdown_chunker(chunker_class, options: ChunkingOptions):
     )
 
 
-def _to_chunks(raw_chunks, options: ChunkingOptions, title: str | None, tokenizer) -> list[Chunk]:
+def _nfkc_keeping_numbers(text: str) -> str:
+    """``text`` in NFKC, its fractions and superscripts kept (as :func:`_patch_markdown_line`)."""
+    parts = _NUMBER_CHARACTER.split(text)
+    return "".join(p if i % 2 else unicodedata.normalize("NFKC", p) for i, p in enumerate(parts))
+
+
+def _to_chunks(
+    raw_chunks, options: ChunkingOptions, title: str | None, tokenizer, section: str | None = None
+) -> list[Chunk]:
     """ChunkNorris chunks to :class:`Chunk` objects, applying the v2 steps the options ask for."""
     chunks: list[Chunk] = []
     compose = options.unicode_form == "NFKC"
@@ -844,8 +883,9 @@ def _to_chunks(raw_chunks, options: ChunkingOptions, title: str | None, tokenize
         # name in NFD (macOS) or with compatibility characters (㈜, full-width digits) otherwise
         # keeps a form no query is put in, and a first heading equal to it is not dropped.
         # The fractions and superscripts are kept, as in the text (_patch_markdown_line).
-        parts = _NUMBER_CHARACTER.split(title)
-        title = "".join(p if i % 2 else unicodedata.normalize("NFKC", p) for i, p in enumerate(parts))
+        title = _nfkc_keeping_numbers(title)
+    if compose and section is not None:
+        section = _nfkc_keeping_numbers(section)
     for raw in raw_chunks:
         _put_kept_text_back(raw)
         text = raw.get_text()
@@ -861,7 +901,7 @@ def _to_chunks(raw_chunks, options: ChunkingOptions, title: str | None, tokenize
         headers = [h.text for h in getattr(raw, "headers", None) or []]
         if compose:
             headers = [unicodedata.normalize("NFC", h) for h in headers]
-        chunks.extend(_v2_chunks(text, page, headers, options, title, tokenizer))
+        chunks.extend(_v2_chunks(text, page, headers, options, title, tokenizer, section))
     return chunks
 
 
@@ -1042,6 +1082,58 @@ def _context_path(headers: Sequence[str], title: str | None, limit: int | None, 
     return _CONTEXT_SEPARATOR.join(parts)
 
 
+def _section_context_path(
+    headers: Sequence[str], title: str | None, section: str, limit: int | None, count
+) -> str:
+    """``"<title> › <section> › <h1> › …"`` (``section_context``); never ``None``, a section is given.
+
+    The head (title, section) and the headings are kept apart. A first heading equal to the title
+    or to the section is not repeated. With ``limit`` (tokens), the path is shortened until it
+    fits, the least telling part first: the middle headings, then words of the last heading,
+    then words of the title (its tail is the ``filed …`` clause), then the whole section, never cut
+    into words (a bare ``Item`` would match every section), then characters.
+    """
+    head_title = title.strip() if title and title.strip() else None
+    labels: list[str] = []
+    for header in headers:
+        label = _HEADING_MARK.sub("", header).strip()
+        if label and not (not labels and label in (head_title, section)):
+            labels.append(label)
+
+    def joined() -> str:
+        return _CONTEXT_SEPARATOR.join([p for p in (head_title, section) if p] + labels)
+
+    if limit is not None:
+        while count(joined()) > limit:
+            if len(labels) > 1:
+                del labels[0]
+                continue
+            words = labels[0].split() if labels else []
+            if len(words) > 1:
+                labels[0] = " ".join(words[:-1])
+                continue
+            words = head_title.split() if head_title else []
+            if len(words) > 1:
+                head_title = " ".join(words[:-1])
+                continue
+            if section is not None and (head_title or labels):
+                section = None
+                continue
+            break
+        path = joined()
+        if count(path) > limit:  # a single long word: cut characters
+            low, high = 0, len(path)
+            while low < high:
+                middle = (low + high + 1) // 2
+                if count(path[:middle]) <= limit:
+                    low = middle
+                else:
+                    high = middle - 1
+            path = path[:low].rstrip(" ›")
+        return path
+    return joined()
+
+
 def _v2_chunks(
     text: str,
     page: int | None,
@@ -1049,6 +1141,7 @@ def _v2_chunks(
     options: ChunkingOptions,
     title: str | None,
     tokenizer,
+    section: str | None = None,
 ) -> list[Chunk]:
     """The chunks of one ChunkNorris chunk under the v2 options (context and/or token cap)."""
     lead = "\n\n".join(headers)
@@ -1064,7 +1157,10 @@ def _v2_chunks(
     context = None
     prefix = ""
     if options.context_header:
-        context = _context_path(headers, title, options.context_max_tokens, count)
+        if section is None:
+            context = _context_path(headers, title, options.context_max_tokens, count)
+        else:
+            context = _section_context_path(headers, title, section, options.context_max_tokens, count)
         if not body.strip():
             return []
     elif lead:

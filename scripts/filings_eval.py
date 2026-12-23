@@ -90,7 +90,18 @@ from rag_engine.select import DEFAULT_THRESHOLD, select_diverse
 from rag_engine.store import CollectionLayout
 
 #: The chunking profiles compared, by label.
-PROFILES: dict[str, Callable[[], ChunkingOptions]] = {"v1": ChunkingOptions, "v2": ChunkingOptions.v2}
+PROFILES: dict[str, Callable[[], ChunkingOptions]] = {
+    "v1": ChunkingOptions,
+    "v2": ChunkingOptions.v2,
+    # v2 with the section path in the context (Backlog RAG 8i): "<title> › Item 7 › ...". It
+    # differs from v2 with the section cut only: a whole document has no section name.
+    "v2s": lambda: replace(ChunkingOptions.v2(), section_context=True, version="v2+section"),
+}
+#: The paired comparisons ``decisions`` prints: (before, after) profiles.
+PAIRED = (("v2", "v2s"),)
+#: Draws of the paired bootstrap of a difference (questions resampled), and its seed.
+PAIRED_RESAMPLES = 2000
+PAIRED_SEED = 8
 #: How a filing is cut before chunking: whole (``document``) or one Item section at a time (``section``).
 CUTS = ("document", "section")
 #: The depth of the passages scored (hit@5 and hit@10 are read from it).
@@ -274,8 +285,12 @@ def filing_chunks(filing: Filing, *, options: ChunkingOptions, tokenizer: Any, c
     if filing.sections is None:
         raise EvalInputError(f"{filing.doc_id}: --cuts section needs 'sections' in the sidecar")
     chunks: list[Chunk] = []
-    for _, piece in section_pieces(filing.text, filing.sections):
-        chunks.extend(chunk_markdown(piece, options=options, title=filing.title, tokenizer=tokenizer))
+    for name, piece in section_pieces(filing.text, filing.sections):
+        # As the MCP will once it adopts the section context: the piece's section name, None for
+        # the text outside every section (ignored by a profile without section_context).
+        chunks.extend(
+            chunk_markdown(piece, options=options, title=filing.title, tokenizer=tokenizer, section=name)
+        )
     return chunks
 
 
@@ -565,6 +580,49 @@ def eigenmind_verdict(
     return False, f"not better ({a:.3f} -> {b:.3f})"
 
 
+def _hit10(rank: int | None) -> float:
+    return 1.0 if rank is not None and rank <= 10 else 0.0
+
+
+def _rr10(rank: int | None) -> float:
+    return 1.0 / rank if rank is not None and rank <= 10 else 0.0
+
+
+def paired_difference(
+    before: PassageReport, after: PassageReport, metric: Callable[[int | None], float]
+) -> tuple[float, float, float]:
+    """``(mean, low, high)`` of ``after - before`` on ``metric`` per question, the questions
+    resampled together (paired bootstrap, :data:`PAIRED_RESAMPLES` draws, 95 %)."""
+    import random
+
+    ranks = {r.id: r.rank for r in before.results}
+    pairs = [(metric(ranks[r.id]), metric(r.rank)) for r in after.results if r.id in ranks]
+    if not pairs:
+        return 0.0, 0.0, 0.0
+    diffs = [b - a for a, b in pairs]
+    rng = random.Random(PAIRED_SEED)
+    means = sorted(sum(rng.choice(diffs) for _ in diffs) / len(diffs) for _ in range(PAIRED_RESAMPLES))
+    low, high = means[int(0.025 * len(means))], means[int(0.975 * len(means)) - 1]
+    return sum(diffs) / len(diffs), low, high
+
+
+def paired_line(before: PassageReport, after: PassageReport, what: str) -> str:
+    """One line: questions gained and lost on hit@10, the paired differences of hit@10 and MRR@10,
+    and the stop rule of chantier 8i (the hit@10 interval wholly below zero, or 2 questions or
+    more lost net)."""
+    ranks = {r.id: r.rank for r in before.results}
+    gained = sorted(r.id for r in after.results if r.id in ranks and _hit10(r.rank) > _hit10(ranks[r.id]))
+    lost = sorted(r.id for r in after.results if r.id in ranks and _hit10(r.rank) < _hit10(ranks[r.id]))
+    hit, hit_low, hit_high = paired_difference(before, after, _hit10)
+    mrr, mrr_low, mrr_high = paired_difference(before, after, _rr10)
+    worse = hit_high < 0 or len(lost) - len(gained) >= 2
+    verdict = "WORSE (stop)" if worse else ("BETTER" if hit_low > 0 else "flat")
+    return (
+        f"{what}: {verdict}; hit@10 {hit:+.3f} [{hit_low:+.3f},{hit_high:+.3f}], MRR@10 {mrr:+.3f} "
+        f"[{mrr_low:+.3f},{mrr_high:+.3f}]; gained {len(gained)} {gained}, lost {len(lost)} {lost}"
+    )
+
+
 def decisions(rows: Sequence[Row]) -> list[str]:
     """The two rules of the plan, applied to ``rows`` (the first once per cut)."""
     lines = []
@@ -577,6 +635,14 @@ def decisions(rows: Sequence[Row]) -> list[str]:
             where = "" if cut == "document" else f", {cut} cut"
             verdict = "PASS" if v2 >= v1 else "FAIL"
             lines.append(f"v2 >= v1 on hit@10 (hybrid{where}): {verdict} ({v1:.3f} -> {v2:.3f})")
+    for before, after in PAIRED:
+        for cut in CUTS:
+            for retrieval in ("hybrid", "dense"):
+                a, b = by.get((label_of(before, cut), retrieval)), by.get((label_of(after, cut), retrieval))
+                if a is not None and b is not None:
+                    lines.append(
+                        paired_line(a.report, b.report, f"{before} -> {after} ({retrieval}, {cut} cut)")
+                    )
     for chunking in dict.fromkeys(r.chunking for r in rows):
         hybrid = by.get((chunking, "hybrid"))
         for row in rows:
