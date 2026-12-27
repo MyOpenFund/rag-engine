@@ -158,8 +158,9 @@ class Settings:
       ``int`` (not a ``bool``, a ``float`` or a numeric string), ``qdrant_https`` must be a
       ``bool`` (the string ``"false"`` is refused, it would be truthy), ``parity_min`` must be
       a ``float`` (not an ``int``, a ``bool`` or a numeric string), ``qdrant_timeout``,
-      ``date_filter_refresh`` and ``date_filter_retry`` must be an ``int`` or a ``float``
-      (not a ``bool`` or a numeric string), ``onnx_threads`` must be an ``int`` or ``None``,
+      ``qdrant_keepalive_expiry``, ``date_filter_refresh`` and ``date_filter_retry`` must be an
+      ``int`` or a ``float`` (not a ``bool`` or a numeric string), ``onnx_threads`` must be an
+      ``int`` or ``None``,
       every other field must be a ``str``, ``backend`` must be exactly ``"torch"`` or ``"onnx"``, and
       ``date_filter_mode`` exactly ``"auto"``, ``"interval"`` or ``"legacy"``. Strings are
       not stripped. An empty or whitespace-only ``qdrant_host`` or ``model_name`` is
@@ -191,6 +192,19 @@ class Settings:
         settings; a ``timeout`` given to the store explicitly wins. qdrant-client counts in
         whole seconds and rounds a fraction up. A search service that must answer fast
         lowers it; a writer of large batches may need the default.
+    ``qdrant_write_retries`` — ``RAG_ENGINE_QDRANT_WRITE_RETRIES``, default ``1``
+        How many times :class:`rag_engine.store.QdrantStore` sends a write again (an upsert
+        batch, ``delete_other_points``, ``set_payload``) when the server closed the connection
+        without answering (``httpx.RemoteProtocolError``, "Server disconnected without sending
+        a response"): an integer, 0 or more; ``0`` never retries. Qdrant closes an idle
+        keep-alive connection after about 5 s, and a request sent on it in that instant gets
+        this error. Point ids are deterministic, so sending a write again is harmless. No other
+        error is retried.
+    ``qdrant_keepalive_expiry`` — ``RAG_ENGINE_QDRANT_KEEPALIVE_EXPIRY``, default ``4``
+        Seconds an idle connection stays in the client's pool before it is dropped: zero or a
+        positive, finite number. Below Qdrant's 5 s, so the client never reuses a connection
+        the server is about to close. Not used with an injected client, nor for ``localhost``
+        and ``127.0.0.1``, where qdrant-client keeps no idle connection at all.
 
     Embedding model:
 
@@ -326,6 +340,8 @@ class Settings:
     parity_min: float = 0.999
     onnx_threads: int | None = None
     qdrant_timeout: float = 60.0
+    qdrant_write_retries: int = 1
+    qdrant_keepalive_expiry: float = 4.0
     date_filter_mode: str = "auto"
     date_filter_refresh: float = 300.0
     date_filter_retry: float = 30.0
@@ -349,6 +365,10 @@ class Settings:
         ):
             if value < 1:
                 raise ConfigError(f"{name}={_show(value)} must be at least 1")
+        if self.qdrant_write_retries < 0:
+            raise ConfigError(
+                f"RAG_ENGINE_QDRANT_WRITE_RETRIES={_show(self.qdrant_write_retries)} must be 0 or more"
+            )
         if self.onnx_threads is not None and self.onnx_threads < 1:
             raise ConfigError(f"RAG_ENGINE_ONNX_THREADS={_show(self.onnx_threads)} must be at least 1")
         for name, value in (
@@ -403,6 +423,7 @@ class Settings:
                 f"{', '.join(DATE_FILTER_MODES)}"
             )
         for name, value in (
+            ("RAG_ENGINE_QDRANT_KEEPALIVE_EXPIRY", self.qdrant_keepalive_expiry),
             ("RAG_ENGINE_DATE_FILTER_REFRESH", self.date_filter_refresh),
             ("RAG_ENGINE_DATE_FILTER_RETRY", self.date_filter_retry),
         ):
@@ -440,6 +461,7 @@ class Settings:
             ("RAG_ENGINE_BATCH_SIZE", self.batch_size),
             ("RAG_ENGINE_SEARCH_LIMIT", self.search_limit),
             ("RAG_ENGINE_SEARCH_MAX_LIMIT", self.search_max_limit),
+            ("RAG_ENGINE_QDRANT_WRITE_RETRIES", self.qdrant_write_retries),
         ):
             if type(value) is not int:  # a bool is an int subclass, and is not a count
                 raise ConfigError(f"{name}={_show(value)} must be an integer, not {type(value).__name__}")
@@ -478,6 +500,7 @@ class Settings:
                 f"(an int or a float), not {type(self.qdrant_timeout).__name__}"
             )
         for name, value in (
+            ("RAG_ENGINE_QDRANT_KEEPALIVE_EXPIRY", self.qdrant_keepalive_expiry),
             ("RAG_ENGINE_DATE_FILTER_REFRESH", self.date_filter_refresh),
             ("RAG_ENGINE_DATE_FILTER_RETRY", self.date_filter_retry),
         ):
@@ -540,6 +563,10 @@ class Settings:
             parity_min=_float(env, "RAG_ENGINE_PARITY_MIN", cls.parity_min),
             onnx_threads=_optional_int(env, "RAG_ENGINE_ONNX_THREADS"),
             qdrant_timeout=_float(env, "RAG_ENGINE_QDRANT_TIMEOUT", cls.qdrant_timeout),
+            qdrant_write_retries=_int(env, "RAG_ENGINE_QDRANT_WRITE_RETRIES", cls.qdrant_write_retries),
+            qdrant_keepalive_expiry=_float(
+                env, "RAG_ENGINE_QDRANT_KEEPALIVE_EXPIRY", cls.qdrant_keepalive_expiry
+            ),
             date_filter_mode=_date_filter_mode(env, "RAG_ENGINE_DATE_FILTER_MODE", cls.date_filter_mode),
             date_filter_refresh=_float(env, "RAG_ENGINE_DATE_FILTER_REFRESH", cls.date_filter_refresh),
             date_filter_retry=_float(env, "RAG_ENGINE_DATE_FILTER_RETRY", cls.date_filter_retry),
