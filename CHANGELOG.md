@@ -2,7 +2,24 @@
 
 All notable changes to rag-engine are recorded here. Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased
+## 0.4.0 — 2026-12-27
+
+Hybrid collections on disk by default, the v3 chunking profile (composed text for Korean, Vietnamese and
+Japanese), fractions and superscripts kept in the stored text, fewer refusals from the coverage gate, and a
+declared public surface. No re-ingestion is needed.
+
+### Upgrading from 0.3.x
+
+- **Upgrade the readers of a hybrid collection before creating one with 0.4.0 defaults.** 0.3.x compares
+  `quantization_always_ram`, so its `check_collection` and `ensure_collection` with the default layout
+  refuse such a collection (`CollectionMismatchError`). To keep 0.3.x readers, create it with
+  `CollectionLayout(quantization_always_ram=True)`. Existing collections work with both versions.
+- **A new hybrid collection answers from disk.** To keep the former placement in RAM, pass the layout given
+  under *Changed*.
+- `qdrant-client` must be 1.11.3 or later, and the default layout needs a Qdrant server 1.11 or later.
+- `query_form` stays `"NFKD"`: change it only for a collection chunked with v3.
+- A document's stored text gets its fractions and superscripts back only when it is ingested again; its ids
+  and vectors do not change, but for the exceptions under *Fixed* and *Compatibility*.
 
 ### Changed
 
