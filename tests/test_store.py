@@ -137,6 +137,10 @@ def memory_store():
 # ---------------------------------------------------------------------------
 # Construction: explicit arguments, then settings, then the environment.
 # ---------------------------------------------------------------------------
+#: The pool every client to a remote host is built with: idle connections dropped after 4 s.
+POOL = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=4.0)
+
+
 @pytest.fixture
 def built(monkeypatch):
     """Record the keyword arguments every ``QdrantClient`` is built with."""
@@ -155,7 +159,16 @@ def test_explicit_arguments_win_over_settings(built):
         qdrant_host="from-settings", qdrant_port=1111, qdrant_api_key="settings-key", qdrant_https=False
     )
     store = QdrantStore("explicit-host", 2222, SECRET, True, 5, settings=settings)
-    assert built == [{"host": "explicit-host", "port": 2222, "api_key": SECRET, "https": True, "timeout": 5}]
+    assert built == [
+        {
+            "host": "explicit-host",
+            "port": 2222,
+            "api_key": SECRET,
+            "https": True,
+            "timeout": 5,
+            "limits": POOL,
+        }
+    ]
     assert (store.host, store.port) == ("explicit-host", 2222)
 
 
@@ -164,7 +177,16 @@ def test_settings_fill_what_is_not_given(built):
         qdrant_host="from-settings", qdrant_port=1111, qdrant_api_key=SECRET, qdrant_https=True
     )
     store = QdrantStore(settings=settings)
-    assert built == [{"host": "from-settings", "port": 1111, "api_key": SECRET, "https": True, "timeout": 60}]
+    assert built == [
+        {
+            "host": "from-settings",
+            "port": 1111,
+            "api_key": SECRET,
+            "https": True,
+            "timeout": 60,
+            "limits": POOL,
+        }
+    ]
     assert (store.host, store.port) == ("from-settings", 1111)
 
 
@@ -267,7 +289,9 @@ def test_without_settings_the_environment_is_read_at_construction(built, monkeyp
     monkeypatch.setenv("QDRANT_API_KEY", SECRET)
     monkeypatch.delenv("QDRANT_HTTPS", raising=False)
     store = QdrantStore()
-    assert built == [{"host": "env-host", "port": 7777, "api_key": SECRET, "https": False, "timeout": 60}]
+    assert built == [
+        {"host": "env-host", "port": 7777, "api_key": SECRET, "https": False, "timeout": 60, "limits": POOL}
+    ]
     assert (store.host, store.port) == ("env-host", 7777)
 
 
@@ -352,7 +376,14 @@ def test_an_injected_client_store_keeps_no_settings():
 def test_from_url_reads_host_port_and_scheme(built):
     store = QdrantStore.from_url("https://qdrant.example:8443", SECRET, settings=Settings())
     assert built == [
-        {"host": "qdrant.example", "port": 8443, "api_key": SECRET, "https": True, "timeout": 60}
+        {
+            "host": "qdrant.example",
+            "port": 8443,
+            "api_key": SECRET,
+            "https": True,
+            "timeout": 60,
+            "limits": POOL,
+        }
     ]
     assert (store.host, store.port) == ("qdrant.example", 8443)
 

@@ -138,6 +138,8 @@ In qdrant-client's local mode (`QdrantClient(":memory:")`, tests) a missing coll
 | `QDRANT_API_KEY` | none | Qdrant API key; blank means no authentication |
 | `QDRANT_HTTPS` | `false` | Connect over TLS (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`) |
 | `RAG_ENGINE_QDRANT_TIMEOUT` | `60` | Seconds a request to Qdrant may take: a positive number. Read by `QdrantStore` when it is built from the settings; an explicit `QdrantStore(..., timeout=...)` wins. qdrant-client counts whole seconds and rounds a fraction up |
+| `RAG_ENGINE_QDRANT_WRITE_RETRIES` | `1` | How many times a write (an upsert batch, `delete_other_points`, `set_payload`) is sent again when Qdrant closed the connection without answering ("Server disconnected without sending a response"): 0 or more, `0` never retries. No other error is retried. Point ids are deterministic, so a write sent again is harmless |
+| `RAG_ENGINE_QDRANT_KEEPALIVE_EXPIRY` | `4` | Seconds an idle connection stays in the client's pool: zero or a positive number. Below the 5 s after which Qdrant closes an idle connection, so the client does not reuse one the server is closing. Not used for `localhost` and `127.0.0.1` (qdrant-client keeps no idle connection there) nor with an injected client |
 | `RAG_ENGINE_MODEL` | `intfloat/multilingual-e5-base` | Embedding model |
 | `RAG_ENGINE_DIM` | `768` | Vector dimension of the model |
 | `RAG_ENGINE_PASSAGE_PREFIX` | `passage: ` (with the trailing space) | Text put before each chunk when embedding; `none` for no prefix |
@@ -174,7 +176,7 @@ The two prefixes follow their own rule:
 
 The API key is never printed: `repr()` and `str()` of a `Settings` show `qdrant_api_key=<set>` or `<unset>`, and no error message echoes it. It stays a plain attribute, and `dataclasses.asdict()` returns it, so do not log that dictionary.
 
-`Settings(...)` can also be built directly with keyword arguments. The same range checks apply, but nothing is parsed or converted: integers must be `int` (not `bool`, `float` or a numeric string), `qdrant_https` must be a `bool`, `parity_min` must be a `float`, `qdrant_timeout` an `int` or a `float`, `backend` must be exactly `"torch"` or `"onnx"`, and a prefix string is the prefix as it is (`""` for no prefix). An empty `qdrant_host` or `model_name` is refused; a blank `qdrant_api_key` or `model_cache` becomes `None`. A wrong type raises `ConfigError`.
+`Settings(...)` can also be built directly with keyword arguments. The same range checks apply, but nothing is parsed or converted: integers must be `int` (not `bool`, `float` or a numeric string), `qdrant_https` must be a `bool`, `parity_min` must be a `float`, `qdrant_timeout` and `qdrant_keepalive_expiry` an `int` or a `float`, `backend` must be exactly `"torch"` or `"onnx"`, and a prefix string is the prefix as it is (`""` for no prefix). An empty `qdrant_host` or `model_name` is refused; a blank `qdrant_api_key` or `model_cache` becomes `None`. A wrong type raises `ConfigError`.
 
 ## Embedding backends
 

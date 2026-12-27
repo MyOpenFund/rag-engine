@@ -24,7 +24,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
 from qdrant_client import QdrantClient, models
+from qdrant_client.http.exceptions import ResponseHandlingException
 
 from rag_engine.config import Settings
 from rag_engine.errors import RagEngineError
@@ -268,6 +270,31 @@ def _raise_auth(exc: BaseException) -> None:
         raise QdrantAuthError(f"Qdrant refused the request (HTTP {status}): check QDRANT_API_KEY") from exc
 
 
+#: Hosts for which qdrant-client, given no ``limits``, keeps no idle connection at all: the store
+#: leaves its pool alone there (``Settings.qdrant_keepalive_expiry``).
+_LOCAL_HOSTS = ("localhost", "127.0.0.1")
+
+
+def _dropped_connection(exc: BaseException) -> bool:
+    """Whether ``exc`` is httpx's ``RemoteProtocolError``, bare or wrapped by qdrant-client.
+
+    httpx raises it ("Server disconnected without sending a response") when a request goes out
+    on a keep-alive connection the server has just closed; qdrant-client wraps it in
+    ``ResponseHandlingException``. The same class also covers a response cut short or malformed:
+    the write may then have been applied, which is why only idempotent requests are retried.
+    A timeout, a refused connection, a reset (``ReadError``) or an HTTP error status is not
+    retried.
+    """
+    if isinstance(exc, ResponseHandlingException):
+        exc = exc.source
+    return isinstance(exc, httpx.RemoteProtocolError)
+
+
+def _pool_limits(expiry: float) -> httpx.Limits:
+    """httpx's default pool, with idle connections dropped after ``expiry`` seconds."""
+    return httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=expiry)
+
+
 def _positive_int(name: str, value: object) -> int:
     if type(value) is not int or value < 1:  # a bool is an int subclass, and is not a count
         raise ValueError(f"{name} must be an integer >= 1, got {value!r}")
@@ -370,6 +397,12 @@ class QdrantStore:
     in whole seconds and rounds a fraction up. It is not used with an injected client, which
     has its own.
 
+    The client's pool drops a connection idle for ``qdrant_keepalive_expiry`` seconds
+    (``RAG_ENGINE_QDRANT_KEEPALIVE_EXPIRY``, default 4), before Qdrant closes it at about 5 s;
+    not for ``localhost`` and ``127.0.0.1``, where qdrant-client keeps no idle connection, nor
+    for an injected client. A write that still meets a closed connection is retried
+    (``qdrant_write_retries``, see :meth:`upsert`).
+
     ``client`` injects a ready client (tests, qdrant-client's local mode); no connection is
     then built, and ``host`` / ``port`` are the ones given explicitly, else ``None``: the store
     cannot know where an injected client points to. With an injected client and no
@@ -417,21 +450,29 @@ class QdrantStore:
             # Nothing to connect to: the environment is not read, so a variable that has
             # nothing to do with this store (a bad QDRANT_PORT, say) cannot make it fail.
             self._batch_size = settings.batch_size if settings is not None else Settings.batch_size
+            self._write_retries = (
+                settings.qdrant_write_retries if settings is not None else Settings.qdrant_write_retries
+            )
             self._host, self._port, self._https = host, port, https
             self._client = client
             return
         # The settings are not kept: they hold the API key.
         settings = settings if settings is not None else Settings.from_env()
         self._batch_size = settings.batch_size
+        self._write_retries = settings.qdrant_write_retries
         self._host = _bare_host(host or settings.qdrant_host)
         self._port = port if port is not None else settings.qdrant_port
         self._https = https if https is not None else settings.qdrant_https
+        pool: dict[str, Any] = {}
+        if self._host not in _LOCAL_HOSTS:
+            pool["limits"] = _pool_limits(settings.qdrant_keepalive_expiry)
         self._client = QdrantClient(
             host=_client_host(self._host),
             port=self._port,
             api_key=(api_key or "").strip() or settings.qdrant_api_key,
             https=self._https,
             timeout=timeout if timeout is not None else settings.qdrant_timeout,
+            **pool,
         )
 
     @classmethod
@@ -517,6 +558,30 @@ class QdrantStore:
     def client(self) -> Any:
         """The underlying Qdrant client, for what the store does not wrap."""
         return self._client
+
+    def _write(self, method: str, **arguments: Any) -> Any:
+        """Call the client's ``method``, sent again when the server dropped the connection.
+
+        Up to ``Settings.qdrant_write_retries`` more tries, and only for a dropped connection
+        (:func:`_dropped_connection`); any other error, or the last dropped one, is raised as is.
+        For idempotent requests only: writes under deterministic ids, filters, counts.
+        """
+        call = getattr(self._client, method)
+        for attempt in range(self._write_retries + 1):
+            try:
+                return call(**arguments)
+            except Exception as exc:
+                if attempt == self._write_retries or not _dropped_connection(exc):
+                    raise
+                logger.warning(
+                    "Qdrant %s on %r: no complete answer, the connection was closed (%s); retry %d of %d",
+                    method,
+                    arguments.get("collection_name"),
+                    exc.source if isinstance(exc, ResponseHandlingException) else exc,
+                    attempt + 1,
+                    self._write_retries,
+                )
+        raise AssertionError("unreachable")  # pragma: no cover
 
     @property
     def host(self) -> str | None:
@@ -679,6 +744,11 @@ class QdrantStore:
         one ``points`` raised while being read), with the number of points written before it
         in its ``points_written`` attribute. With deterministic point ids, running the same
         write again overwrites the points already there.
+
+        A batch whose connection Qdrant closed without answering (its keep-alive race) is sent
+        again, up to ``Settings.qdrant_write_retries`` times (1 by default), with a WARNING;
+        so are the requests of :meth:`delete_other_points` and :meth:`set_payload`. No other
+        error is retried.
         """
         size = self._batch_size if batch_size is None else _positive_int("batch_size", batch_size)
         written = 0
@@ -699,7 +769,7 @@ class QdrantStore:
 
     def _send(self, collection: str, batch: list[Any]) -> int:
         try:
-            self._client.upsert(collection_name=collection, points=batch, wait=True)
+            self._write("upsert", collection_name=collection, points=batch, wait=True)
         except Exception as exc:
             _raise_auth(exc)
             raise
@@ -1146,11 +1216,15 @@ class QdrantStore:
             must=[models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))]
         )
         try:
-            found = self._client.count(collection_name=collection, count_filter=selector, exact=True)
+            found = self._write("count", collection_name=collection, count_filter=selector, exact=True)
             points = int(found.count)
             if points:
-                self._client.set_payload(
-                    collection_name=collection, payload=dict(fields), points=selector, wait=True
+                self._write(
+                    "set_payload",
+                    collection_name=collection,
+                    payload=dict(fields),
+                    points=selector,
+                    wait=True,
                 )
         except Exception as exc:
             _raise_auth(exc)
@@ -1185,10 +1259,11 @@ class QdrantStore:
         )
         try:
             found = int(
-                self._client.count(collection_name=collection, count_filter=selector, exact=True).count
+                self._write("count", collection_name=collection, count_filter=selector, exact=True).count
             )
             if found:
-                self._client.delete(
+                self._write(
+                    "delete",
                     collection_name=collection,
                     points_selector=models.FilterSelector(filter=selector),
                     wait=True,
