@@ -12,12 +12,14 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
   - A write whose connection was dropped this way is sent once more: each upsert batch, and the count and
     delete of `delete_other_points` and of `set_payload`. Only this error (`httpx.RemoteProtocolError`,
     raised bare or wrapped in qdrant-client's `ResponseHandlingException`) is retried; a timeout, a refused
-    connection, an HTTP error, or a second drop is raised as before. Each retry is logged as a WARNING.
+    connection, a reset connection (`httpx.ReadError`), an HTTP error, or a second drop is raised as before.
+    The same error class also covers a response cut short, after which the write may have been applied:
+    only idempotent requests are retried. Each retry is logged as a WARNING.
     `RAG_ENGINE_QDRANT_WRITE_RETRIES` (`Settings.qdrant_write_retries`, default 1, `0` turns it off).
   - The client's pool drops a connection idle for 4 s, before Qdrant does (httpx's default is 5 s).
     `RAG_ENGINE_QDRANT_KEEPALIVE_EXPIRY` (`Settings.qdrant_keepalive_expiry`, default 4). The store now
     gives qdrant-client a `limits=httpx.Limits(...)` with httpx's other defaults (100 connections, 20 kept
-    alive); for `localhost` and `127.0.0.1` it gives none, and qdrant-client keeps no idle connection there,
+    alive); `httpx` is now a declared dependency. For `localhost` and `127.0.0.1` it gives none, and qdrant-client keeps no idle connection there,
     as before. An injected client is not changed.
 
 ## 0.4.0 — 2026-12-27

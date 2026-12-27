@@ -276,12 +276,14 @@ _LOCAL_HOSTS = ("localhost", "127.0.0.1")
 
 
 def _dropped_connection(exc: BaseException) -> bool:
-    """Whether ``exc`` is the server closing the connection without answering.
+    """Whether ``exc`` is httpx's ``RemoteProtocolError``, bare or wrapped by qdrant-client.
 
-    httpx raises ``RemoteProtocolError`` ("Server disconnected without sending a response")
-    when a request goes out on a keep-alive connection the server has just closed; qdrant-client
-    wraps it in ``ResponseHandlingException``. Only this error is retried: a timeout, a refused
-    connection or an HTTP error status is not.
+    httpx raises it ("Server disconnected without sending a response") when a request goes out
+    on a keep-alive connection the server has just closed; qdrant-client wraps it in
+    ``ResponseHandlingException``. The same class also covers a response cut short or malformed:
+    the write may then have been applied, which is why only idempotent requests are retried.
+    A timeout, a refused connection, a reset (``ReadError``) or an HTTP error status is not
+    retried.
     """
     if isinstance(exc, ResponseHandlingException):
         exc = exc.source
@@ -572,7 +574,7 @@ class QdrantStore:
                 if attempt == self._write_retries or not _dropped_connection(exc):
                     raise
                 logger.warning(
-                    "Qdrant %s on %r: the connection was dropped (%s); retry %d of %d",
+                    "Qdrant %s on %r: no complete answer, the connection was closed (%s); retry %d of %d",
                     method,
                     arguments.get("collection_name"),
                     exc.source if isinstance(exc, ResponseHandlingException) else exc,

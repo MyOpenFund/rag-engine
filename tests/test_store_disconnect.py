@@ -27,6 +27,10 @@ from rag_engine.config import ConfigError, Settings
 from rag_engine.store import QdrantAuthError, QdrantStore
 
 DROPPED = "Server disconnected without sending a response."
+STRICT = (
+    400,
+    'Bad request: Index required but not found for "doc_id" of one of the following types: [keyword]',
+)
 OK_UPDATE = {"result": {"operation_id": 1, "status": "completed"}, "status": "ok", "time": 0.001}
 
 
@@ -34,7 +38,8 @@ class Transport(httpx.BaseTransport):
     """A fake HTTP transport: one scripted outcome per request, then success.
 
     An outcome is ``"drop"`` (the server closed the connection without answering), an
-    ``int`` (that HTTP status), an exception instance (raised as is), or ``None`` (success).
+    ``int`` (that HTTP status), a ``(status, error message)`` pair, an exception instance (raised
+    as is), or ``None`` (success).
     """
 
     def __init__(self, *outcomes, count: int = 2):
@@ -50,6 +55,8 @@ class Transport(httpx.BaseTransport):
                 raise httpx.RemoteProtocolError(DROPPED, request=request)
             if isinstance(outcome, Exception):
                 raise outcome
+            if isinstance(outcome, tuple):  # (status, error message)
+                return httpx.Response(outcome[0], json={"status": {"error": outcome[1]}, "time": 0.0})
             if outcome is not None:
                 return httpx.Response(outcome, json={"status": {"error": "scripted"}, "time": 0.0})
         if request.url.path.endswith("/points/count"):
@@ -102,6 +109,26 @@ def test_only_the_dropped_batch_is_sent_again():
     store = store_on(transport, batch_size=2)
     assert store.upsert("c", points(3)) == 3
     assert upserts(transport) == 3
+
+
+def test_a_later_batch_dropped_twice_reports_the_points_written_before_it():
+    # Batches of 2: [0, 1] goes through, [2, 3] is dropped on both tries; [4] is never sent.
+    transport = Transport(None, "drop", "drop")
+    store = store_on(transport, batch_size=2)
+    with pytest.raises(ResponseHandlingException) as caught:
+        store.upsert("c", points(5))
+    assert caught.value.points_written == 2
+    assert upserts(transport) == 3
+
+
+@pytest.mark.parametrize("script", [["drop", STRICT], [None, "drop", STRICT]], ids=["count", "delete"])
+def test_a_missing_index_after_a_retried_drop_is_still_a_missing_index_error(script):
+    from rag_engine.store import MissingIndexError
+
+    transport = Transport(*script)
+    store = store_on(transport)
+    with pytest.raises(MissingIndexError):
+        store.delete_other_points("c", "d", [0])
 
 
 @pytest.mark.parametrize(
