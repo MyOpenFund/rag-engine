@@ -1,12 +1,12 @@
-"""Qdrant's keep-alive race: a write retried once on a dropped connection, idle connections expired early.
+"""Qdrant's keep-alive race: a request retried once on a dropped connection, idle connections expired early.
 
 Qdrant closes an idle keep-alive connection after about 5 s. A client that reuses it in that
 instant gets ``Server disconnected without sending a response`` (an ``httpx.RemoteProtocolError``,
-which qdrant-client wraps in ``ResponseHandlingException``). The store retries such a write
+which qdrant-client wraps in ``ResponseHandlingException``). The store retries such a request
 (``Settings.qdrant_write_retries``, default 1) and builds its client with a pool that drops idle
 connections earlier (``Settings.qdrant_keepalive_expiry``, default 4 s).
 
-The writes go through the real qdrant-client, over a fake ``httpx`` transport that scripts each
+The requests go through the real qdrant-client, over a fake ``httpx`` transport that scripts each
 answer: a dropped connection, an HTTP error, or a success.
 """
 
@@ -31,6 +31,22 @@ STRICT = (
     400,
     'Bad request: Index required but not found for "doc_id" of one of the following types: [keyword]',
 )
+COLLECTION = {
+    "status": "green",
+    "optimizer_status": "ok",
+    "segments_count": 1,
+    "config": {
+        "params": {"vectors": {"size": 2, "distance": "Cosine"}},
+        "hnsw_config": {"m": 16, "ef_construct": 100, "full_scan_threshold": 10000},
+        "optimizer_config": {
+            "deleted_threshold": 0.2,
+            "vacuum_min_vector_number": 1000,
+            "default_segment_number": 0,
+            "flush_interval_sec": 5,
+        },
+    },
+    "payload_schema": {},
+}
 OK_UPDATE = {"result": {"operation_id": 1, "status": "completed"}, "status": "ok", "time": 0.001}
 
 
@@ -61,6 +77,11 @@ class Transport(httpx.BaseTransport):
                 return httpx.Response(outcome, json={"status": {"error": "scripted"}, "time": 0.0})
         if request.url.path.endswith("/points/count"):
             return httpx.Response(200, json={"result": {"count": self.count}, "status": "ok", "time": 0.0})
+        if request.url.path.endswith(("/points/query", "/points/scroll")):
+            return httpx.Response(200, json={"result": {"points": []}, "status": "ok", "time": 0.0})
+        if request.method == "GET":  # /collections/c and /collections/c/exists
+            result = {"exists": True} if request.url.path.endswith("/exists") else COLLECTION
+            return httpx.Response(200, json={"result": result, "status": "ok", "time": 0.0})
         return httpx.Response(200, json=OK_UPDATE)
 
 
@@ -217,6 +238,73 @@ def test_set_payload_survives_one_dropped_connection(script):
     store = store_on(transport)
     assert store.set_payload("c", "d", {"title": "T"}) == 2
     assert len(transport.requests) == 3
+
+
+# ---------------------------------------------------------------------------
+# the reads: search, existing_doc_ids, count, the look at a collection
+# ---------------------------------------------------------------------------
+READS = {
+    "query_points": (lambda store: store.query("c", [0.1, 0.2], limit=3), []),
+    "scroll": (lambda store: store.existing_doc_ids("c", ["d"]), set()),
+    "count": (lambda store: store.count("c"), 2),
+    "get_collection": (lambda store: store.has_date_intervals("c"), False),
+}
+
+
+@pytest.mark.parametrize("read", READS)
+def test_a_read_whose_connection_is_dropped_once_is_sent_again(read, caplog):
+    call, answer = READS[read]
+    transport = Transport("drop")
+    with caplog.at_level(logging.WARNING, logger="rag_engine.store"):
+        assert call(store_on(transport)) == answer
+    assert len(transport.requests) == 2
+    assert f"Qdrant {read} on 'c'" in caplog.text
+    assert "retry 1 of 1" in caplog.text
+
+
+@pytest.mark.parametrize("script", [["drop"], [None, "drop"]], ids=["exists", "get"])
+def test_a_collection_check_survives_one_dropped_connection(script):
+    transport = Transport(*script)
+    store_on(transport).check_collection("c", 2)
+    assert len(transport.requests) == 3
+
+
+@pytest.mark.parametrize("read", READS)
+def test_a_read_dropped_twice_fails(read):
+    transport = Transport("drop", "drop")
+    with pytest.raises(ResponseHandlingException) as caught:
+        READS[read][0](store_on(transport))
+    assert isinstance(caught.value.source, httpx.RemoteProtocolError)
+    assert len(transport.requests) == 2  # one retry, no more
+
+
+@pytest.mark.parametrize("read", READS)
+@pytest.mark.parametrize(
+    "outcome",
+    [500, 503, httpx.ReadTimeout("timed out"), httpx.ConnectError("refused"), httpx.ReadError("reset")],
+    ids=["http-500", "http-503", "read-timeout", "connect-error", "read-error"],
+)
+def test_a_read_is_not_retried_on_any_other_error(read, outcome):
+    transport = Transport(outcome)
+    with pytest.raises((UnexpectedResponse, ResponseHandlingException)):
+        READS[read][0](store_on(transport))
+    assert len(transport.requests) == 1
+
+
+@pytest.mark.parametrize("read", READS)
+def test_an_auth_refusal_on_the_retry_of_a_read_is_a_qdrant_auth_error(read):
+    transport = Transport("drop", 401)
+    with pytest.raises(QdrantAuthError):
+        READS[read][0](store_on(transport))
+    assert len(transport.requests) == 2
+
+
+@pytest.mark.parametrize("read", READS)
+def test_no_retry_of_a_read_when_the_setting_is_zero(read):
+    transport = Transport("drop")
+    with pytest.raises(ResponseHandlingException):
+        READS[read][0](store_on(transport, qdrant_write_retries=0))
+    assert len(transport.requests) == 1
 
 
 # ---------------------------------------------------------------------------
