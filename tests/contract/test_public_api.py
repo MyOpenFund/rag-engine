@@ -50,7 +50,9 @@ PUBLIC: list[tuple[str, str, list | None]] = [
     ("rag_engine.chunking", "ChunkingOptions.v3", [call(0)]),  # additive
     ("rag_engine.chunking", "UNICODE_FORMS", None),  # additive
     ("rag_engine.chunking", "SUPPORTED_EXTENSIONS", None),
-    ("rag_engine.chunking", "chunk_markdown", [call(1, "options", "title", "tokenizer")]),
+    # section= is additive (Backlog RAG 8i): the call the MCP's adoption makes
+    ("rag_engine.chunking", "chunk_markdown",
+     [call(1, "options", "title", "tokenizer"), call(1, "options", "title", "tokenizer", "section")]),
     ("rag_engine.chunking", "load_tokenizer", [call(2)]),
     ("rag_engine.chunking", "ocr_available", [call(0)]),
     # config

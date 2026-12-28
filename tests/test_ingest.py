@@ -866,3 +866,20 @@ def test_metadata_cannot_set_context(setup, monkeypatch):
     stub_chunker(monkeypatch, THREE)
     with pytest.raises(ValueError, match="context"):
         setup.ingest(metadata={**METADATA, "context": "x"})
+
+
+@pytest.mark.parametrize(
+    ("base", "version", "match"),
+    [
+        (ChunkingOptions.v3, "v3+section", "section_context needs sections"),
+        (ChunkingOptions.v2, "v2+section", "chunking_options.version must be"),
+    ],
+    ids=["v3+section", "v2+section"],
+)
+def test_section_context_is_refused_before_anything_is_read(setup, monkeypatch, base, version, match):
+    stub_chunker(monkeypatch, THREE, setup.chunk_calls)
+    options = dataclasses.replace(base(), section_context=True, version=version)
+    with pytest.raises(ValueError, match=match):
+        setup.ingest(chunking_options=options, tokenizer=WordTokenizer())
+    assert setup.chunk_calls == []
+    assert setup.untouched

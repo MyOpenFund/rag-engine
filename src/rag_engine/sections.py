@@ -169,6 +169,7 @@ def _chunk_section(
     digit_lines: bool,
     demote: bool,
     allowed: int = 0,
+    section: str | None = None,
 ) -> tuple[list[Chunk], list[str], bool]:
     """``(chunks, lost lines, whether headings were demoted)`` of one section.
 
@@ -180,7 +181,7 @@ def _chunk_section(
     ``demote``."""
     source, demoted = text, False
     while True:
-        chunks = chunk_markdown(source, options=options, title=title, tokenizer=tokenizer)
+        chunks = chunk_markdown(source, options=options, title=title, tokenizer=tokenizer, section=section)
         lost = missing_lines(text, chunks, digit_lines=digit_lines)
         if len(lost) <= allowed or not demote:
             return chunks, lost, demoted
@@ -223,7 +224,9 @@ def section_points(
       in ``coverage["empty_sections"]``. A section that gives no chunk and loses lines within
       ``max_missing_lines`` is not empty: its lines are counted in ``coverage["missing"]``.
     - Every other kept section is chunked alone, ``chunk_markdown(text, options=options,
-      title=title, tokenizer=tokenizer)``, and checked with ``missing_lines``. More than
+      title=title, tokenizer=tokenizer, section=section.name)`` (the name is in the context only
+      under ``options.section_context``: ``"<title> › Item 7 › …"``), and checked with
+      ``missing_lines``. More than
       ``max_missing_lines`` lines held by no chunk (default 0: the ``coverage_max_missing_lines``
       setting) raises :class:`~rag_engine.coverage.CoverageError` with the section's name and
       ``doc_id``. All sections are checked **before any embedder call**, dense or sparse.
@@ -302,6 +305,7 @@ def section_points(
             digit_lines=check_digit_lines,
             demote=demote_lost_headings,
             allowed=max_missing_lines,
+            section=section.name,
         )
         if was_demoted:
             demoted.append(section.name)

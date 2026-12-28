@@ -4,7 +4,8 @@
 For a directory of Markdown filings (``<doc_id>.md`` and a sidecar ``<doc_id>.json`` holding
 ``company`` or ``title``, ``form`` and ``date``) and a question file with ``expected_spans``
 (``eval/filings_README.md``), the script builds one local index per chunking profile (v1 and v2) in
-a temporary directory, runs every question through dense, hybrid and hybrid + eigenmind retrieval,
+a temporary directory (``--profiles``, default v1 and v2; ``v2s`` is v2 with the section path in
+the context, Backlog RAG 8i), runs every question through dense, hybrid and hybrid + eigenmind retrieval,
 and prints hit@5, hit@10 and MRR@10 with intervals, the seconds each 10-K took to index, and the
 milliseconds each search took. It then applies the two decision rules of the plan::
 
@@ -90,7 +91,17 @@ from rag_engine.select import DEFAULT_THRESHOLD, select_diverse
 from rag_engine.store import CollectionLayout
 
 #: The chunking profiles compared, by label.
-PROFILES: dict[str, Callable[[], ChunkingOptions]] = {"v1": ChunkingOptions, "v2": ChunkingOptions.v2}
+PROFILES: dict[str, Callable[[], ChunkingOptions]] = {
+    "v1": ChunkingOptions,
+    "v2": ChunkingOptions.v2,
+    # v2 with the section path in the context (Backlog RAG 8i): "<title> › Item 7 › ...". It
+    # differs from v2 with the section cut only: a whole document has no section name.
+    "v2s": lambda: replace(ChunkingOptions.v2(), section_context=True, version="v2+section"),
+}
+#: The paired comparisons ``decisions`` prints: (before, after) profiles.
+PAIRED = (("v2", "v2s"),)
+#: The seed of the paired bootstrap of a difference (questions resampled; ``--resamples`` draws).
+PAIRED_SEED = 8
 #: How a filing is cut before chunking: whole (``document``) or one Item section at a time (``section``).
 CUTS = ("document", "section")
 #: The depth of the passages scored (hit@5 and hit@10 are read from it).
@@ -99,6 +110,8 @@ DEFAULT_K = 10
 MIN_K = 10
 #: The metric the two decision rules read.
 DECISION_METRIC = "hit_at_10"
+#: The depth of that metric (``MIN_K`` keeps every run at least this deep).
+DECISION_DEPTH = 10
 #: The question attributes the breakdown tables split every row by.
 BREAKDOWNS = ("difficulty", "language")
 _FAKE_SPEC = ModelSpec(name="fake", dim=16, passage_prefix="passage: ", query_prefix="query: ")
@@ -274,8 +287,12 @@ def filing_chunks(filing: Filing, *, options: ChunkingOptions, tokenizer: Any, c
     if filing.sections is None:
         raise EvalInputError(f"{filing.doc_id}: --cuts section needs 'sections' in the sidecar")
     chunks: list[Chunk] = []
-    for _, piece in section_pieces(filing.text, filing.sections):
-        chunks.extend(chunk_markdown(piece, options=options, title=filing.title, tokenizer=tokenizer))
+    for name, piece in section_pieces(filing.text, filing.sections):
+        # As the MCP will once it adopts the section context: the piece's section name, None for
+        # the text outside every section (ignored by a profile without section_context).
+        chunks.extend(
+            chunk_markdown(piece, options=options, title=filing.title, tokenizer=tokenizer, section=name)
+        )
     return chunks
 
 
@@ -565,7 +582,61 @@ def eigenmind_verdict(
     return False, f"not better ({a:.3f} -> {b:.3f})"
 
 
-def decisions(rows: Sequence[Row]) -> list[str]:
+def _hit(rank: int | None, depth: int) -> float:
+    return 1.0 if rank is not None and rank <= depth else 0.0
+
+
+def _reciprocal(rank: int | None, depth: int) -> float:
+    return 1.0 / rank if rank is not None and rank <= depth else 0.0
+
+
+def paired_difference(
+    before: PassageReport,
+    after: PassageReport,
+    metric: Callable[[int | None], float],
+    resamples: int = DEFAULT_BOOTSTRAP_RESAMPLES,
+) -> tuple[float, float, float, int]:
+    """``(mean, low, high, n)`` of ``after - before`` on ``metric`` over the ``n`` questions both
+    scored (matched by id), resampled together: a paired bootstrap, ``resamples`` draws, 95 %."""
+    import random
+
+    ranks = {r.id: r.rank for r in before.results}
+    diffs = [metric(r.rank) - metric(ranks[r.id]) for r in after.results if r.id in ranks]
+    if not diffs:
+        return 0.0, 0.0, 0.0, 0
+    rng = random.Random(PAIRED_SEED)
+    means = sorted(sum(rng.choice(diffs) for _ in diffs) / len(diffs) for _ in range(resamples))
+    low, high = means[int(0.025 * len(means))], means[max(0, int(0.975 * len(means)) - 1)]
+    return sum(diffs) / len(diffs), low, high, len(diffs)
+
+
+def paired_line(
+    before: PassageReport,
+    after: PassageReport,
+    what: str,
+    *,
+    depth: int = DECISION_DEPTH,
+    resamples: int = DEFAULT_BOOTSTRAP_RESAMPLES,
+) -> str:
+    """One line: the questions gained and lost on hit@``depth``, the paired differences of
+    hit@``depth`` and MRR@``depth``, and the stop rule of chantier 8i: the hit interval wholly
+    below zero, or 2 questions or more lost net."""
+    ranks = {r.id: r.rank for r in before.results}
+    shared = [r for r in after.results if r.id in ranks]
+    gained = sorted(r.id for r in shared if _hit(r.rank, depth) > _hit(ranks[r.id], depth))
+    lost = sorted(r.id for r in shared if _hit(r.rank, depth) < _hit(ranks[r.id], depth))
+    hit, hit_low, hit_high, n = paired_difference(before, after, partial(_hit, depth=depth), resamples)
+    mrr, mrr_low, mrr_high, _ = paired_difference(before, after, partial(_reciprocal, depth=depth), resamples)
+    worse = hit_high < 0 or len(lost) - len(gained) >= 2
+    verdict = "WORSE (stop)" if worse else ("BETTER" if hit_low > 0 else "flat")
+    return (
+        f"{what}: {verdict} over {n} questions; hit@{depth} {hit:+.3f} [{hit_low:+.3f},{hit_high:+.3f}], "
+        f"MRR@{depth} {mrr:+.3f} [{mrr_low:+.3f},{mrr_high:+.3f}]; gained {len(gained)} {gained}, "
+        f"lost {len(lost)} {lost}"
+    )
+
+
+def decisions(rows: Sequence[Row], *, resamples: int = DEFAULT_BOOTSTRAP_RESAMPLES) -> list[str]:
     """The two rules of the plan, applied to ``rows`` (the first once per cut)."""
     lines = []
     by = {(r.chunking, r.retrieval): r for r in rows}
@@ -577,6 +648,14 @@ def decisions(rows: Sequence[Row]) -> list[str]:
             where = "" if cut == "document" else f", {cut} cut"
             verdict = "PASS" if v2 >= v1 else "FAIL"
             lines.append(f"v2 >= v1 on hit@10 (hybrid{where}): {verdict} ({v1:.3f} -> {v2:.3f})")
+    for before, after in PAIRED:
+        # The section cut only: a whole document has no section name, so v2s is v2 there.
+        for cut in ("section",):
+            for retrieval in ("hybrid", "dense"):
+                a, b = by.get((label_of(before, cut), retrieval)), by.get((label_of(after, cut), retrieval))
+                if a is not None and b is not None:
+                    what = f"{before} -> {after} ({retrieval}, {cut} cut)"
+                    lines.append(paired_line(a.report, b.report, what, resamples=resamples))
     for chunking in dict.fromkeys(r.chunking for r in rows):
         hybrid = by.get((chunking, "hybrid"))
         for row in rows:
@@ -1166,14 +1245,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"\nby {attribute} (no interval: small groups)\n")
         print(format_breakdown(rows, attribute))
     print()
-    print("\n".join(decisions(rows)))
+    print("\n".join(decisions(rows, resamples=args.resamples)))
     if exclude_tags:
         excluded = [replace(row, report=row.excluding) for row in rows if row.excluding is not None]
         left = len(excluded[0].report.results) if excluded else 0
         print(f"\nwithout the questions tagged {', '.join(exclude_tags)} ({left} answering questions left)\n")
         print(format_table(excluded))
         print()
-        print("\n".join(decisions(excluded)))
+        print("\n".join(decisions(excluded, resamples=args.resamples)))
     if args.json:
         payload = [
             {"chunking": r.chunking, "retrieval": r.retrieval, "params": r.params, "chunks": r.chunks,
