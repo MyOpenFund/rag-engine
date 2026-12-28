@@ -194,12 +194,12 @@ class Settings:
         lowers it; a writer of large batches may need the default.
     ``qdrant_write_retries`` — ``RAG_ENGINE_QDRANT_WRITE_RETRIES``, default ``1``
         How many times :class:`rag_engine.store.QdrantStore` sends a write again (an upsert
-        batch, ``delete_other_points``, ``set_payload``) when the server closed the connection
-        without answering (``httpx.RemoteProtocolError``, "Server disconnected without sending
-        a response"): an integer, 0 or more; ``0`` never retries. Qdrant closes an idle
-        keep-alive connection after about 5 s, and a request sent on it in that instant gets
-        this error. Point ids are deterministic, so sending a write again is harmless. No other
-        error is retried.
+        batch, ``delete_other_points``, ``set_payload``), or a read (a search, a scroll, a count,
+        the look at a collection), when the server closed the connection without answering
+        (``httpx.RemoteProtocolError``, "Server disconnected without sending a response"): an
+        integer, 0 or more; ``0`` never retries. Qdrant closes an idle keep-alive connection
+        after about 5 s, and a request sent on it in that instant gets this error. Point ids are
+        deterministic, so sending a write again is harmless. No other error is retried.
     ``qdrant_keepalive_expiry`` — ``RAG_ENGINE_QDRANT_KEEPALIVE_EXPIRY``, default ``4``
         Seconds an idle connection stays in the client's pool before it is dropped: zero or a
         positive, finite number. Below Qdrant's 5 s, so the client never reuses a connection

@@ -400,8 +400,8 @@ class QdrantStore:
     The client's pool drops a connection idle for ``qdrant_keepalive_expiry`` seconds
     (``RAG_ENGINE_QDRANT_KEEPALIVE_EXPIRY``, default 4), before Qdrant closes it at about 5 s;
     not for ``localhost`` and ``127.0.0.1``, where qdrant-client keeps no idle connection, nor
-    for an injected client. A write that still meets a closed connection is retried
-    (``qdrant_write_retries``, see :meth:`upsert`).
+    for an injected client. A read or a write that still meets a closed connection is
+    retried (``qdrant_write_retries``, see :meth:`upsert`).
 
     ``client`` injects a ready client (tests, qdrant-client's local mode); no connection is
     then built, and ``host`` / ``port`` are the ones given explicitly, else ``None``: the store
@@ -559,12 +559,12 @@ class QdrantStore:
         """The underlying Qdrant client, for what the store does not wrap."""
         return self._client
 
-    def _write(self, method: str, **arguments: Any) -> Any:
+    def _call(self, method: str, **arguments: Any) -> Any:
         """Call the client's ``method``, sent again when the server dropped the connection.
 
         Up to ``Settings.qdrant_write_retries`` more tries, and only for a dropped connection
         (:func:`_dropped_connection`); any other error, or the last dropped one, is raised as is.
-        For idempotent requests only: writes under deterministic ids, filters, counts.
+        For requests that can be sent twice only: reads, and writes under deterministic ids or filters.
         """
         call = getattr(self._client, method)
         for attempt in range(self._write_retries + 1):
@@ -606,8 +606,8 @@ class QdrantStore:
     def _read_collection(self, name: str) -> Any:
         """What the server says of collection ``name``; ``None`` when it answers that it does not exist."""
         try:
-            exists = self._client.collection_exists(collection_name=name)
-            return self._client.get_collection(collection_name=name) if exists else None
+            exists = self._call("collection_exists", collection_name=name)
+            return self._call("get_collection", collection_name=name) if exists else None
         except Exception as exc:
             _raise_auth(exc)
             raise
@@ -722,8 +722,8 @@ class QdrantStore:
         # Lost race, or a create applied despite its error? Any failure while finding out
         # reports the creation error: it is the one the operator needs.
         try:
-            exists = self._client.collection_exists(collection_name=name)
-            info = self._client.get_collection(collection_name=name) if exists else None
+            exists = self._call("collection_exists", collection_name=name)
+            info = self._call("get_collection", collection_name=name) if exists else None
         except Exception:  # noqa: BLE001 - the creation error is the one to report
             raise created_error from None
         if info is None:
@@ -747,8 +747,8 @@ class QdrantStore:
 
         A batch whose connection Qdrant closed without answering (its keep-alive race) is sent
         again, up to ``Settings.qdrant_write_retries`` times (1 by default), with a WARNING;
-        so are the requests of :meth:`delete_other_points` and :meth:`set_payload`. No other
-        error is retried.
+        so are the requests of :meth:`delete_other_points` and :meth:`set_payload`, and the reads
+        (searches, scrolls, counts, the look at a collection). No other error is retried.
         """
         size = self._batch_size if batch_size is None else _positive_int("batch_size", batch_size)
         written = 0
@@ -769,7 +769,7 @@ class QdrantStore:
 
     def _send(self, collection: str, batch: list[Any]) -> int:
         try:
-            self._write("upsert", collection_name=collection, points=batch, wait=True)
+            self._call("upsert", collection_name=collection, points=batch, wait=True)
         except Exception as exc:
             _raise_auth(exc)
             raise
@@ -843,7 +843,7 @@ class QdrantStore:
             raise ValueError(f"tenant_field {tenant!r} is not a keyword field of the payload indexes")
         on_disk = layout is not None and layout.payload_indexes_on_disk
         try:
-            existing = self._client.get_collection(collection_name=collection).payload_schema or {}
+            existing = self._call("get_collection", collection_name=collection).payload_schema or {}
         except Exception as exc:
             _raise_auth(exc)
             raise
@@ -921,7 +921,7 @@ class QdrantStore:
         if known is not None and 0 <= _now() - known[1] < age:
             return known[0]
         try:
-            schema = self._client.get_collection(collection_name=collection).payload_schema or {}
+            schema = self._call("get_collection", collection_name=collection).payload_schema or {}
         except Exception as exc:
             _raise_auth(exc)
             raise
@@ -1049,7 +1049,8 @@ class QdrantStore:
         """
         _positive_int("limit", limit)
         try:
-            response = self._client.query_points(
+            response = self._call(
+                "query_points",
                 collection_name=collection,
                 query=vector if isinstance(vector, models.SparseVector) else list(vector),
                 query_filter=query_filter,
@@ -1110,7 +1111,8 @@ class QdrantStore:
             while remaining:
                 condition = models.FieldCondition(key="doc_id", match=models.MatchAny(any=sorted(remaining)))
                 try:
-                    points, _next = self._client.scroll(
+                    points, _next = self._call(
+                        "scroll",
                         collection_name=collection,
                         scroll_filter=models.Filter(must=[condition]),
                         limit=page_size,
@@ -1216,10 +1218,10 @@ class QdrantStore:
             must=[models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))]
         )
         try:
-            found = self._write("count", collection_name=collection, count_filter=selector, exact=True)
+            found = self._call("count", collection_name=collection, count_filter=selector, exact=True)
             points = int(found.count)
             if points:
-                self._write(
+                self._call(
                     "set_payload",
                     collection_name=collection,
                     payload=dict(fields),
@@ -1259,10 +1261,10 @@ class QdrantStore:
         )
         try:
             found = int(
-                self._write("count", collection_name=collection, count_filter=selector, exact=True).count
+                self._call("count", collection_name=collection, count_filter=selector, exact=True).count
             )
             if found:
-                self._write(
+                self._call(
                     "delete",
                     collection_name=collection,
                     points_selector=models.FilterSelector(filter=selector),
@@ -1277,7 +1279,7 @@ class QdrantStore:
     def count(self, collection: str) -> int:
         """Exact number of points in ``collection``."""
         try:
-            return int(self._client.count(collection_name=collection, exact=True).count)
+            return int(self._call("count", collection_name=collection, exact=True).count)
         except Exception as exc:
             _raise_auth(exc)
             raise

@@ -21,6 +21,9 @@ All notable changes to rag-engine are recorded here. Versions follow [semantic v
     gives qdrant-client a `limits=httpx.Limits(...)` with httpx's other defaults (100 connections, 20 kept
     alive); `httpx` is now a declared dependency. For `localhost` and `127.0.0.1` it gives none, and qdrant-client keeps no idle connection there,
     as before. An injected client is not changed.
+- **Reads survive it too**: a search, `existing_doc_ids`, `count` and the look at a collection
+  (`check_collection`, `ensure_collection`, `has_date_intervals`, `ensure_payload_indexes`) are sent
+  again on the same error only, as many times as a write (`RAG_ENGINE_QDRANT_WRITE_RETRIES`).
 
 ## 0.4.0 — 2026-12-27
 
